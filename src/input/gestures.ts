@@ -1,9 +1,9 @@
 import { GESTURE, MOVE } from '../config';
 import { FINGERS, WRIST, distance, palmCenter, palmSize } from './landmarks';
+import type { PowerAction } from '../game/intent';
 import type { Point } from './landmarks';
 
 export type Shape = 'fist' | 'point' | 'two' | 'open' | 'other';
-export type PowerAction = 'strike' | 'fire' | 'lightning' | 'blackhole';
 
 /** Index, middle, ring, pinky. */
 export function extendedFingers(points: Point[]): boolean[] {

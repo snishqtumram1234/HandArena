@@ -1,10 +1,17 @@
-import { UI } from './config';
+import { ARENA, EFFECTS, GAME, UI } from './config';
+import type { PowerAction } from './game/intent';
+import { Powers } from './game/powers';
 import { startCamera } from './input/camera';
 import { MoveHand, PowerHand, classifyShape, extendedFingers } from './input/gestures';
-import type { MoveState, PowerAction, Shape } from './input/gestures';
+import type { MoveState, Shape } from './input/gestures';
 import { HandIdentity } from './input/handIdentity';
 import { HandTracker } from './input/handTracker';
+import { KeyboardPower } from './input/keyboard';
 import type { Point, Side } from './input/landmarks';
+import { Arena } from './render/arena';
+import { HandAura } from './render/handAura';
+import type { AuraElement } from './render/handAura';
+import { PowerEffects } from './render/powerEffects';
 import { drawPreview } from './render/preview';
 import type { HandView } from './render/preview';
 
@@ -21,12 +28,6 @@ const SHAPE_NAMES: Record<Shape, string> = {
   open: 'Open palm',
   other: 'Unclear shape',
 };
-const ACTION_GLOW: Record<PowerAction, string> = {
-  strike: '#ffffff',
-  fire: '#ff7a1a',
-  lightning: '#3aa8ff',
-  blackhole: '#9a4dff',
-};
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -35,32 +36,38 @@ function element<T extends HTMLElement>(id: string): T {
 }
 
 const video = element<HTMLVideoElement>('video');
-const canvas = element<HTMLCanvasElement>('preview');
-const ctx = canvas.getContext('2d')!;
+const arenaCtx = element<HTMLCanvasElement>('arena').getContext('2d', { alpha: false })!;
+const previewCtx = element<HTMLCanvasElement>('preview').getContext('2d')!;
 const startButton = element<HTMLButtonElement>('start');
 const message = element('message');
 
-const identity = new HandIdentity();
+const powers = new Powers();
+const keyboard = new KeyboardPower();
+const arena = new Arena();
+const effects = new PowerEffects(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const aura = new HandAura();
+
+let tracker: HandTracker | null = null;
+let identity = new HandIdentity();
 let moveHand = new MoveHand();
 let powerHand = new PowerHand();
 let moveSide: Side = 'Left';
 let moveState: MoveState = { walk: 0, block: false, jump: false };
 let movePoints: Point[] | null = null;
 let powerPoints: Point[] | null = null;
+let handAction: PowerAction | null = null;
 let lastJumpAt = -Infinity;
 let lastAction: { action: PowerAction; at: number } | null = null;
 let handsSeenAt = 0;
+let recentActions: string[] = [];
 
-const stats = { frames: 0, tracks: 0, trackMs: 0, since: 0 };
+const stats = { frames: 0, tracks: 0, trackMs: 0, since: performance.now() };
 
 const powerSide = (): Side => (moveSide === 'Left' ? 'Right' : 'Left');
 
 function log(text: string): void {
-  const item = document.createElement('li');
-  item.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
-  const list = element('log');
-  list.prepend(item);
-  while (list.children.length > UI.logSize) list.lastElementChild?.remove();
+  recentActions = [text, ...recentActions].slice(0, UI.logSize);
+  setText('log', recentActions.join(', '));
 }
 
 function setText(id: string, text: string): void {
@@ -68,138 +75,176 @@ function setText(id: string, text: string): void {
   if (target.textContent !== text) target.textContent = text;
 }
 
-function showSides(): void {
-  setText('move-side', `(${moveSide.toLowerCase()})`);
-  setText('power-side', `(${powerSide().toLowerCase()})`);
-}
-
 function swapHands(): void {
   moveSide = powerSide();
   moveHand = new MoveHand();
   powerHand = new PowerHand();
-  lastAction = null;
-  showSides();
+  setText('power-side', `(${powerSide().toLowerCase()})`);
 }
 
 function setNeutral(): void {
   log(moveHand.setNeutral() ? 'Neutral set' : 'Show the move hand first');
 }
 
-/** Runs once per new camera frame. */
+/** Runs once per tracking result. */
 function readHands(now: number): void {
   movePoints = identity.get(moveSide, now);
   powerPoints = identity.get(powerSide(), now);
   if (movePoints || powerPoints) handsSeenAt = now;
 
   moveState = moveHand.update(movePoints, now);
-  if (moveState.jump) {
-    lastJumpAt = now;
-    log('Jump');
-  }
-  const action = powerHand.update(powerPoints && classifyShape(powerPoints), now);
+  if (moveState.jump) lastJumpAt = now;
+  handAction = powerHand.update(powerPoints && classifyShape(powerPoints), now) ?? handAction;
+}
+
+/** One fixed game update. */
+function step(now: number): void {
+  const keys = keyboard.take(now);
+  const action = handAction ?? keys.action;
+  handAction = null;
   if (action) {
     lastAction = { action, at: now };
     log(ACTION_NAMES[action]);
   }
+  powers.step({ action, charge: Math.max(powerHand.charge, keys.charge) }, GAME.stepMs);
 }
 
 function moveName(now: number): string {
-  if (!movePoints) return 'Not visible';
   if (now - lastJumpAt < UI.actionFlashMs) return 'Jump';
   if (moveState.block) return 'Block';
   if (moveState.walk !== 0) return moveState.walk < 0 ? 'Walk left' : 'Walk right';
   return 'Stand still';
 }
 
-function powerName(recent: PowerAction | null): string {
+function powerName(now: number): string {
   if (!powerPoints) return 'Not visible';
-  if (recent) return ACTION_NAMES[recent];
   if (powerHand.charge >= 1) return 'Charged! Open hand';
   if (powerHand.charge > 0) return 'Charging...';
+  if (lastAction && now - lastAction.at < UI.actionFlashMs) return ACTION_NAMES[lastAction.action];
   return powerHand.shape.current ? SHAPE_NAMES[powerHand.shape.current] : '-';
 }
 
 function fingerText(points: Point[] | null): string {
   if (!points) return '';
-  const names = ['Index', 'Middle', 'Ring', 'Pinky'];
+  const names = ['index', 'middle', 'ring', 'pinky'];
   const up = extendedFingers(points).flatMap((extended, i) => (extended ? [names[i]] : []));
-  return `Fingers up: ${up.join(', ') || 'none'}`;
+  return `(fingers up: ${up.join(', ') || 'none'})`;
 }
 
-function render(now: number): void {
-  const recent = lastAction && now - lastAction.at < UI.actionFlashMs ? lastAction.action : null;
-  const move = moveName(now);
-  const power = powerName(recent);
+/** The element around the power hand: the charge, or the last cast fading out. */
+function auraNow(now: number): { element: AuraElement | null; strength: number } {
+  if (powerHand.charge > 0) return { element: 'blackhole', strength: 0.3 + 0.7 * powerHand.charge };
+  if (!lastAction || lastAction.action === 'strike') return { element: null, strength: 0 };
+  return { element: lastAction.action, strength: Math.max(0, 1 - (now - lastAction.at) / EFFECTS.auraMs) };
+}
 
+function renderArena(): void {
+  arenaCtx.setTransform(1, 0, 0, 1, 0, 0);
+  arenaCtx.fillStyle = '#070409';
+  arenaCtx.fillRect(0, 0, ARENA.width, ARENA.height);
+  effects.applyShake(arenaCtx);
+  arena.draw(arenaCtx);
+  effects.draw(arenaCtx, powers);
+}
+
+function renderPreview(now: number, dt: number): void {
   const hands: HandView[] = [];
-  if (movePoints) hands.push({ points: movePoints, color: '#7fe3b4', glow: null, charge: 0, label: move });
+  const power = powerName(now);
+  if (movePoints) {
+    hands.push({ points: movePoints, isPower: false, color: '#7fe3b4', element: null, strength: 0, charge: 0, label: moveName(now) });
+  }
   if (powerPoints) {
-    const glow = recent ? ACTION_GLOW[recent] : powerHand.charge > 0 ? ACTION_GLOW.blackhole : null;
-    hands.push({ points: powerPoints, color: '#ffc46b', glow, charge: powerHand.charge, label: power });
+    hands.push({ points: powerPoints, isPower: true, color: '#ffc46b', ...auraNow(now), charge: powerHand.charge, label: power });
   }
   const { neutral, palm } = moveHand;
-  drawPreview(ctx, video, hands, neutral && { point: neutral, palm });
-
-  setText('move-name', move);
+  drawPreview(previewCtx, video, hands, neutral && { point: neutral, palm }, aura, dt);
   setText('power-name', power);
-  setText('move-fingers', fingerText(movePoints));
   setText('power-fingers', fingerText(powerPoints));
   element('hint').hidden = now - handsSeenAt < UI.showHandsMs;
 }
 
-function updateStats(now: number, delegate: string): void {
+function updateStats(now: number): void {
   stats.frames++;
   const elapsed = now - stats.since;
   if (elapsed < 1000) return;
   const perSecond = (n: number) => Math.round((n * 1000) / elapsed);
-  const cost = stats.tracks ? (stats.trackMs / stats.tracks).toFixed(0) : '-';
-  setText('stats', `${perSecond(stats.frames)} fps, tracking ${perSecond(stats.tracks)}/s, ${cost} ms each (${delegate})`);
+  const tracking = tracker && stats.tracks
+    ? `, tracking ${perSecond(stats.tracks)}/s, ${(stats.trackMs / stats.tracks).toFixed(0)} ms each (${tracker.delegate})`
+    : '';
+  setText('stats', `${perSecond(stats.frames)} fps${tracking}`);
   Object.assign(stats, { frames: 0, tracks: 0, trackMs: 0, since: now });
 }
 
-function run(tracker: HandTracker): void {
-  handsSeenAt = stats.since = performance.now();
-  const frame = () => {
-    const now = performance.now();
-    const detections = tracker.detect(video, now);
-    if (detections) {
-      stats.tracks++;
-      stats.trackMs += performance.now() - now;
-      identity.update(detections, now);
-      readHands(now);
-    }
-    render(now);
-    updateStats(now, tracker.delegate);
-    requestAnimationFrame(frame);
-  };
+let lastFrame = performance.now();
+let owedMs = 0;
+
+function frame(): void {
+  const now = performance.now();
+  const elapsed = Math.min(now - lastFrame, GAME.maxFrameMs);
+  lastFrame = now;
+
+  for (owedMs += elapsed; owedMs >= GAME.stepMs; owedMs -= GAME.stepMs) step(now);
+  const dt = elapsed / 1000;
+  arena.update(dt);
+  effects.update(dt, powers, powers.takeEvents());
+  renderArena();
+  if (tracker) {
+    void tracker.send(video, now);
+    renderPreview(now, dt);
+  }
+  updateStats(now);
   requestAnimationFrame(frame);
+}
+
+function stopHands(text: string): void {
+  tracker = null;
+  identity = new HandIdentity();
+  powerHand = new PowerHand();
+  movePoints = powerPoints = null;
+  const stream = video.srcObject;
+  if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
+  message.textContent = `${text} You can still play with the keyboard.`;
+  startButton.textContent = 'Try again';
+  startButton.hidden = false;
+  element('overlay').hidden = false;
+  element('hint').hidden = true;
 }
 
 async function start(): Promise<void> {
   startButton.hidden = true;
+  // Give the keyboard back to the game.
+  startButton.blur();
   try {
     message.textContent = 'Waiting for the camera. Choose Allow if the browser asks.';
     await startCamera(video);
     message.textContent = 'Loading hand tracking...';
-    const tracker = await HandTracker.create(video);
+    const ready = await HandTracker.create();
+    ready.onError = (text) => stopHands(`Hand tracking stopped: ${text}`);
+    ready.onHands = (hands, at, costMs) => {
+      stats.tracks++;
+      stats.trackMs += costMs;
+      identity.update(hands, at);
+      readHands(at);
+    };
+    handsSeenAt = performance.now();
     element('overlay').hidden = true;
-    run(tracker);
+    tracker = ready;
   } catch (error) {
     console.error(error);
-    const stream = video.srcObject;
-    if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());
-    message.textContent = error instanceof Error ? error.message : 'Hand tracking could not start.';
-    startButton.textContent = 'Try again';
-    startButton.hidden = false;
+    stopHands(error instanceof Error ? error.message : 'Hand tracking could not start.');
   }
 }
 
-showSides();
+setText('power-side', `(${powerSide().toLowerCase()})`);
 startButton.addEventListener('click', () => void start());
 element('neutral').addEventListener('click', setNeutral);
 element('swap').addEventListener('click', swapHands);
 window.addEventListener('keydown', (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  keyboard.press(event.code, performance.now());
   if (event.code === 'KeyN') setNeutral();
   if (event.code === 'KeyX') swapHands();
 });
+window.addEventListener('keyup', (event) => keyboard.release(event.code, performance.now()));
+window.addEventListener('blur', () => keyboard.cancel());
+requestAnimationFrame(frame);

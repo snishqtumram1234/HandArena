@@ -1,50 +1,52 @@
-import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
-import { TRACKER } from '../config';
 import type { Detection } from './handIdentity';
+import type { WorkerReply, WorkerRequest } from './handWorker';
 
+/** Runs hand tracking in a worker so it never delays drawing. */
 export class HandTracker {
+  onHands: (hands: Detection[], at: number, costMs: number) => void = () => {};
+  onError: (message: string) => void = () => {};
+  delegate: 'GPU' | 'CPU' = 'GPU';
   private lastVideoTime = -1;
+  private busy = false;
 
-  private constructor(
-    private readonly landmarker: HandLandmarker,
-    readonly delegate: 'GPU' | 'CPU',
-  ) {}
+  private constructor(private readonly worker: Worker) {}
 
-  /** The first detection is slow, so it runs here, behind the loading message. */
-  static async create(video: HTMLVideoElement): Promise<HandTracker> {
-    const fileset = await FilesetResolver.forVisionTasks(TRACKER.wasmPath);
-    const load = async (delegate: 'GPU' | 'CPU') => {
-      const landmarker = await HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: TRACKER.modelPath, delegate },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: TRACKER.minDetectionConfidence,
-        minHandPresenceConfidence: TRACKER.minPresenceConfidence,
-        minTrackingConfidence: TRACKER.minTrackingConfidence,
-      });
-      landmarker.detectForVideo(video, performance.now());
-      return new HandTracker(landmarker, delegate);
-    };
-    try {
-      return await load('GPU');
-    } catch (error) {
-      console.warn('GPU hand tracking is unavailable, using CPU.', error);
-      return await load('CPU');
-    }
+  static create(): Promise<HandTracker> {
+    const worker = new Worker(new URL('./handWorker.ts', import.meta.url), { type: 'module' });
+    const tracker = new HandTracker(worker);
+    return new Promise((resolve, reject) => {
+      const fail = (message: string) => {
+        worker.terminate();
+        reject(new Error(`Hand tracking could not start: ${message}`));
+        tracker.onError(message);
+      };
+      worker.onerror = (event) => fail(event.message || 'the tracking worker failed to load');
+      worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
+        if (data.type === 'error') {
+          fail(data.message);
+        } else if (data.type === 'ready') {
+          tracker.delegate = data.delegate;
+          resolve(tracker);
+        } else {
+          tracker.busy = false;
+          tracker.onHands(data.hands, data.at, data.costMs);
+        }
+      };
+    });
   }
 
-  /**
-   * Returns null if the camera has no new frame. The raw (unmirrored) video goes
-   * to the model, so labels name the user's real hands. Points come out mirrored.
-   */
-  detect(video: HTMLVideoElement, now: number): Detection[] | null {
-    if (video.readyState < 2 || video.currentTime === this.lastVideoTime) return null;
+  /** Sends the newest camera frame, unless the last one is still being processed. */
+  async send(video: HTMLVideoElement, now: number): Promise<void> {
+    if (this.busy || video.readyState < 2 || video.currentTime === this.lastVideoTime) return;
+    this.busy = true;
     this.lastVideoTime = video.currentTime;
-    const aspect = video.videoWidth / video.videoHeight;
-    const result = this.landmarker.detectForVideo(video, now);
-    return result.landmarks.map((hand, i) => ({
-      label: result.handedness[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right',
-      points: hand.map((p) => ({ x: (1 - p.x) * aspect, y: p.y })),
-    }));
+    try {
+      const frame = await createImageBitmap(video);
+      const request: WorkerRequest = { frame, at: now };
+      this.worker.postMessage(request, [frame]);
+    } catch {
+      // The frame was not readable. Try again with the next one.
+      this.busy = false;
+    }
   }
 }

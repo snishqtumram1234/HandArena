@@ -53,3 +53,39 @@ export const MOVE = {
 };
 
 export const UI = { showHandsMs: 2000, actionFlashMs: 600, logSize: 7 };
+
+/** World units: the arena is always 1280 x 720 and is scaled to the window. */
+export const ARENA = { width: 1280, height: 720, groundY: 590 };
+
+export const GAME = {
+  stepMs: 1000 / 60,
+  /** Longest catch-up after a slow frame or a hidden tab. */
+  maxFrameMs: 100,
+};
+
+export const POWERS = {
+  /** Where the caster's hand is, and how far powers reach. */
+  castX: 230,
+  castY: 440,
+  endX: 1130,
+  cooldownMs: 300,
+  /** Speeds are in world units per second. */
+  fire: { speed: 620 },
+  lightning: { warningMs: 250, strikeMs: 380 },
+  blackhole: { speed: 260, lifeMs: 2700 },
+};
+
+/** Visual tuning only: nothing here changes the fight. */
+export const EFFECTS = {
+  maxParticles: 1100,
+  maxPreviewParticles: 160,
+  /** Particles feel an orb's pull within this distance. */
+  pullRadius: 380,
+  pullStrength: 1500,
+  shake: { fire: 9, lightning: 13, blackhole: 22 },
+  /** Used when the system asks for reduced motion. */
+  reducedShake: 0,
+  reducedLight: 0.35,
+  /** How long the preview hand keeps glowing after a cast. */
+  auraMs: 1000,
+};

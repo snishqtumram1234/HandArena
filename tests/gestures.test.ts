@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { GESTURE, MOVE } from '../src/config';
 import { MoveHand, PowerHand, classifyShape } from '../src/input/gestures';
-import type { PowerAction, Shape } from '../src/input/gestures';
+import type { Shape } from '../src/input/gestures';
+import { type PowerAction } from '../src/game/intent';
 import { FIST, OPEN, POINT, TWO, hand } from './hands';
 
 const STEP = 20;

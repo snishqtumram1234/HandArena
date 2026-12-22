@@ -1,0 +1,422 @@
+import { ARENA, EFFECTS, POWERS } from '../config';
+import type { Orb, PowerEvent, Powers } from '../game/powers';
+import { drawBolt, makeBolt } from './lightning';
+import type { Path } from './lightning';
+import { ParticlePool, random } from './particles';
+import { FLAME, LIGHT, SPARK_BLUE, VOID, drawGlow } from './sprites';
+
+type Element = keyof typeof LIGHT;
+
+interface Ring {
+  x: number;
+  y: number;
+  age: number;
+  life: number;
+  radius: number;
+  width: number;
+  color: string;
+}
+
+interface Flash {
+  x: number;
+  y: number;
+  age: number;
+  life: number;
+  radius: number;
+  element: Element;
+}
+
+/** How often a lightning bolt changes shape, in seconds. */
+const BOLT_REDRAW = 0.055;
+const TAU = Math.PI * 2;
+
+/** Everything you see when a power is used. Reads the powers but never changes them. */
+export class PowerEffects {
+  private readonly particles = new ParticlePool(EFFECTS.maxParticles);
+  private rings: Ring[] = [];
+  private flashes: Flash[] = [];
+  private bolt: Path[] = [];
+  private boltAge = 0;
+  private time = 0;
+  private shake = 0;
+
+  constructor(private readonly reduced: boolean) {}
+
+  get particleCount(): number {
+    return this.particles.count;
+  }
+
+  update(dt: number, powers: Powers, events: PowerEvent[]): void {
+    this.time += dt;
+    this.shake *= Math.exp(-dt * 7);
+    for (const event of events) this.react(event);
+
+    for (const ball of powers.fireballs) this.trailFire(ball.x, ball.y, dt);
+    this.updateBolts(dt, powers);
+    if (powers.charge > 0) this.gather(powers.charge, dt);
+    for (const orb of powers.orbs) this.feedOrb(orb, dt);
+
+    this.particles.update(dt);
+    this.rings = this.rings.filter((r) => (r.age += dt) < r.life);
+    this.flashes = this.flashes.filter((f) => (f.age += dt) < f.life);
+  }
+
+  /** Moves the camera. Call before drawing the arena. */
+  applyShake(ctx: CanvasRenderingContext2D): void {
+    if (this.shake < 0.3) return;
+    ctx.translate(Math.sin(this.time * 71) * this.shake, Math.sin(this.time * 97 + 1) * this.shake * 0.7);
+  }
+
+  draw(ctx: CanvasRenderingContext2D, powers: Powers): void {
+    const { castX, castY } = POWERS;
+    ctx.save();
+    // Darkness around black holes goes under every light.
+    for (const orb of powers.orbs) this.drawShade(ctx, orb.x, orb.y, orbSize(orb) * 5);
+    if (powers.charge > 0) this.drawShade(ctx, castX, castY, 130 * powers.charge);
+
+    ctx.globalCompositeOperation = 'lighter';
+    for (const ball of powers.fireballs) this.light(ctx, 'fire', ball.x, ball.y, 230, 0.5);
+    for (const orb of powers.orbs) this.light(ctx, 'blackhole', orb.x, orb.y, 260, 0.45);
+    if (powers.charge > 0) this.light(ctx, 'blackhole', castX, castY, 190 * powers.charge, 0.45);
+    for (const f of this.flashes) {
+      const fade = (1 - f.age / f.life) ** 2;
+      this.light(ctx, f.element, f.x, f.y, f.radius, fade * (this.reduced ? EFFECTS.reducedLight : 0.85));
+    }
+
+    for (const ball of powers.fireballs) this.drawFlames(ctx, ball.x, ball.y);
+    this.particles.draw(ctx);
+    for (const ball of powers.fireballs) this.drawFireCore(ctx, ball.x, ball.y);
+    this.drawRings(ctx);
+    this.drawBolts(ctx, powers);
+
+    for (const orb of powers.orbs) this.drawOrb(ctx, orb.x, orb.y, orbSize(orb), 1);
+    if (powers.charge > 0) this.drawCharge(ctx, powers.charge);
+    ctx.restore();
+  }
+
+  private react({ type, x, y }: PowerEvent): void {
+    switch (type) {
+      case 'fire-cast':
+        this.flash('fire', x, y, 210, 0.3);
+        for (let i = 0; i < 26; i++) this.flame(x, y, random(60, 420), random(-0.7, 0.7), random(14, 28));
+        this.sparks(x, y, 14, 420, '#ffc46b', 0.8);
+        break;
+      case 'fire-end':
+        this.flash('fire', x, y, 430, 0.55);
+        this.ring(x, y, 190, 0.45, 16, '#ff9a3a');
+        this.addShake(EFFECTS.shake.fire);
+        for (let i = 0; i < 75; i++) this.flame(x, y, random(30, 460), random(-Math.PI, Math.PI), random(18, 46));
+        this.sparks(x, y, 60, 760, '#ffd27a', Math.PI);
+        break;
+      case 'bolt-warning':
+        this.flash('lightning', x, y, 130, 0.25);
+        this.boltAge = BOLT_REDRAW;
+        break;
+      case 'bolt-strike':
+        this.boltAge = BOLT_REDRAW;
+        this.flash('lightning', x, y, 480, 0.5);
+        this.flash('lightning', (x + POWERS.castX) / 2, y, 560, 0.35);
+        this.flash('lightning', POWERS.castX, y, 260, 0.35);
+        this.ring(x, y, 150, 0.35, 9, '#8fd0ff');
+        this.addShake(EFFECTS.shake.lightning);
+        this.sparks(x, y, 70, 900, '#b9e4ff', Math.PI);
+        for (let i = 0; i < 24; i++) this.mote(SPARK_BLUE, x, y, random(20, 260), random(6, 16), random(0.25, 0.7));
+        break;
+      case 'orb-release':
+        this.flash('blackhole', x, y, 280, 0.4);
+        this.ring(x, y, 120, 0.4, 8, '#c58bff');
+        break;
+      case 'orb-burst':
+        this.flash('blackhole', x, y, 620, 0.8);
+        this.ring(x, y, 420, 0.75, 26, '#a45cff');
+        this.ring(x, y, 280, 0.5, 12, '#f0dcff');
+        this.ring(x, y, 540, 1.05, 6, '#7a35f0');
+        this.addShake(EFFECTS.shake.blackhole);
+        for (let i = 0; i < 140; i++) this.mote(VOID, x, y, random(60, 780), random(10, 38), random(0.5, 1.4));
+        this.sparks(x, y, 90, 1100, '#e2c4ff', Math.PI);
+        break;
+    }
+  }
+
+  // Emitters
+
+  private flame(x: number, y: number, speed: number, angle: number, size: number): void {
+    this.particles.add({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, gravity: -240, drag: 2.6,
+      life: random(0.3, 0.85), size, endSize: size * 0.25, alpha: 0.6, sprites: FLAME,
+    });
+  }
+
+  private sparks(x: number, y: number, count: number, speed: number, color: string, spread: number): void {
+    for (let i = 0; i < count; i++) {
+      const angle = random(-spread, spread);
+      const v = random(speed * 0.2, speed);
+      this.particles.add({
+        x, y, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v - 60, gravity: 780, drag: 1.1,
+        life: random(0.3, 1), size: random(1.2, 3), endSize: 0.4, streak: color,
+      });
+    }
+  }
+
+  private mote(sprites: HTMLCanvasElement[], x: number, y: number, speed: number, size: number, life: number): void {
+    const angle = random(0, TAU);
+    this.particles.add({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, drag: 2.2,
+      life, size, endSize: 0, alpha: 0.8, sprites,
+    });
+  }
+
+  private trailFire(x: number, y: number, dt: number): void {
+    times(190 * dt, () => {
+      const size = random(18, 46);
+      this.particles.add({
+        x: x - random(0, 40), y: y + random(-24, 24), vx: random(-40, 260), vy: random(-60, 40), gravity: -230, drag: 1.6,
+        life: random(0.35, 1), size, endSize: size * 0.2, alpha: 0.42, sprites: FLAME,
+      });
+    });
+    times(80 * dt, () =>
+      this.particles.add({
+        x, y: y + random(-12, 12), vx: random(-160, 240), vy: random(-240, 90), gravity: 520, drag: 0.8,
+        life: random(0.4, 1.1), size: random(1.2, 2.8), endSize: 0.4, streak: '#ffcf75',
+      }),
+    );
+  }
+
+  private updateBolts(dt: number, powers: Powers): void {
+    if (powers.bolts.length === 0) return;
+    const { castX, castY, endX } = POWERS;
+    this.boltAge += dt;
+    if (this.boltAge >= BOLT_REDRAW) {
+      this.boltAge = 0;
+      const striking = powers.bolts.some((b) => b.striking);
+      this.bolt = makeBolt(castX, castY, endX, castY, striking ? 0.11 : 0.05, striking ? 9 : 3, striking ? 2 : 1);
+    }
+    times(90 * dt, () => {
+      const angle = random(0, TAU);
+      const d = random(35, 85);
+      this.particles.add({
+        x: castX + Math.cos(angle) * d, y: castY + Math.sin(angle) * d, vx: -Math.cos(angle) * d * 4, vy: -Math.sin(angle) * d * 4,
+        life: 0.24, size: random(1, 2.4), endSize: 0.5, streak: '#a8dcff',
+      });
+    });
+  }
+
+  /** Particles spiral into the hand while a fist is held. */
+  private gather(charge: number, dt: number): void {
+    const { castX, castY } = POWERS;
+    times((60 + 120 * charge) * dt, () => this.orbiter(castX, castY, random(80, 90 + 110 * charge), 1));
+    this.particles.pull(castX, castY, 230, 900 * charge, 14, dt);
+  }
+
+  private feedOrb(orb: Orb, dt: number): void {
+    const size = orbSize(orb);
+    times(170 * dt, () => this.orbiter(orb.x, orb.y, random(130, 330), 1.6));
+    // Dust torn off the ground below.
+    times(45 * dt, () => {
+      const x = orb.x + random(-210, 210);
+      this.particles.add({
+        x, y: ARENA.groundY + random(0, 12), vy: random(-140, -40), life: random(0.7, 1.3),
+        size: random(1.4, 3.2), endSize: 1, streak: '#b98be8',
+      });
+    });
+    this.particles.pull(orb.x, orb.y, EFFECTS.pullRadius, EFFECTS.pullStrength, size * 0.8, dt);
+  }
+
+  private orbiter(x: number, y: number, distance: number, life: number): void {
+    const angle = random(0, TAU);
+    const streak = Math.random() < 0.45;
+    this.particles.add({
+      x: x + Math.cos(angle) * distance, y: y + Math.sin(angle) * distance * 0.8,
+      vx: -Math.sin(angle) * 130, vy: Math.cos(angle) * 130, drag: 0.6,
+      life: random(0.5, 1) * life, size: streak ? random(1.2, 2.6) : random(4, 11), endSize: 1.5,
+      sprites: VOID, streak: streak ? '#d3a8ff' : null,
+    });
+  }
+
+  private ring(x: number, y: number, radius: number, life: number, width: number, color: string): void {
+    this.rings.push({ x, y, age: 0, life, radius, width, color });
+  }
+
+  private flash(element: Element, x: number, y: number, radius: number, life: number): void {
+    this.flashes.push({ element, x, y, age: 0, life, radius });
+  }
+
+  private addShake(amount: number): void {
+    this.shake = Math.max(this.shake, this.reduced ? EFFECTS.reducedShake : amount);
+  }
+
+  // Drawing. Everything below except the shade and the orb's core expects `lighter`.
+
+  /** A glow in the air plus its reflection on the ground. */
+  private light(ctx: CanvasRenderingContext2D, element: Element, x: number, y: number, radius: number, alpha: number): void {
+    drawGlow(ctx, LIGHT[element], x, y, radius, alpha);
+    drawGlow(ctx, LIGHT[element], x, ARENA.groundY + 24, radius * 1.15, alpha * 0.8, 26);
+  }
+
+  private drawShade(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, Math.max(1, radius));
+    gradient.addColorStop(0, 'rgba(6, 0, 16, 0.92)');
+    gradient.addColorStop(0.45, 'rgba(10, 2, 26, 0.55)');
+    gradient.addColorStop(1, 'rgba(10, 2, 26, 0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
+
+  /** Flickering tongues that stream behind the ball. */
+  private drawFlames(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const layers: Array<[number, number, string]> = [
+      [1, 0.45, '#e8420c'],
+      [0.72, 0.55, '#ff8a1c'],
+      [0.42, 0.7, '#ffe08a'],
+    ];
+    for (const [scale, alpha, color] of layers) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let i = -3; i <= 3; i++) {
+        const wave = Math.sin(this.time * 23 + i * 2.1) * 0.5 + Math.sin(this.time * 37 + i * 4.7) * 0.5;
+        const length = (205 - Math.abs(i) * 34 + wave * 55) * scale;
+        const base = i * 12 * scale;
+        const half = 17 * scale;
+        const tipY = y + base * 1.9 + wave * 24 - 14 * scale;
+        ctx.moveTo(x + 12 * scale, y + base - half);
+        ctx.quadraticCurveTo(x - length * 0.45, y + base - half * 1.2, x - length, tipY);
+        ctx.quadraticCurveTo(x - length * 0.4, y + base + half * 1.2, x + 12 * scale, y + base + half);
+      }
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private drawFireCore(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const pulse = 1 + Math.sin(this.time * 31) * 0.07;
+    drawGlow(ctx, FLAME[2], x, y, 100 * pulse, 0.85);
+    drawGlow(ctx, FLAME[1], x, y, 62 * pulse, 1);
+    drawGlow(ctx, FLAME[0], x + 5, y, 38 * pulse, 1);
+  }
+
+  private drawRings(ctx: CanvasRenderingContext2D): void {
+    for (const r of this.rings) {
+      const t = r.age / r.life;
+      const radius = r.radius * (1 - (1 - t) ** 3);
+      ctx.strokeStyle = r.color;
+      ctx.globalAlpha = (1 - t) * 0.35;
+      ctx.lineWidth = r.width * (1 - t) * 2.6 + 1;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, radius, 0, TAU);
+      ctx.stroke();
+      ctx.globalAlpha = 1 - t;
+      ctx.lineWidth = r.width * (1 - t) * 0.7 + 0.5;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private drawBolts(ctx: CanvasRenderingContext2D, powers: Powers): void {
+    const { castX, castY, endX } = POWERS;
+    for (const bolt of powers.bolts) {
+      if (bolt.striking) {
+        const t = (bolt.ageMs - POWERS.lightning.warningMs) / POWERS.lightning.strikeMs;
+        const fade = Math.max(0, 1 - t * t);
+        drawBolt(ctx, this.bolt, 4.2 * (1 - t * 0.5), fade);
+        drawGlow(ctx, SPARK_BLUE[0], endX, castY, 95 * fade, fade);
+        drawGlow(ctx, SPARK_BLUE[0], castX, castY, 55 * fade, fade);
+      } else {
+        // The warning: a faint line showing where the bolt will land.
+        const t = bolt.ageMs / POWERS.lightning.warningMs;
+        drawBolt(ctx, this.bolt, 0.7, 0.2 + 0.35 * t);
+        drawGlow(ctx, SPARK_BLUE[0], castX, castY, 25 + 40 * t, 0.9);
+        ctx.strokeStyle = '#8fd0ff';
+        ctx.globalAlpha = 0.3 + 0.6 * t;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(endX, castY, 70 - 45 * t, 0, TAU);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  private drawCharge(ctx: CanvasRenderingContext2D, charge: number): void {
+    const { castX: x, castY: y } = POWERS;
+    const ready = charge >= 1;
+    const size = 6 + 20 * charge + (ready ? Math.sin(this.time * 14) * 2 : 0);
+    this.drawOrb(ctx, x, y, size, 0.35 + 0.65 * charge);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = ready ? '#ffffff' : '#c58bff';
+    ctx.lineWidth = ready ? 5 : 4;
+    ctx.beginPath();
+    ctx.arc(x, y, 68, -Math.PI / 2, -Math.PI / 2 + charge * TAU);
+    ctx.stroke();
+  }
+
+  private drawOrb(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, alpha: number): void {
+    if (size < 1) return;
+    drawGlow(ctx, VOID[1], x, y, size * 3.4, alpha * 0.8);
+
+    // Spiral arms falling inward.
+    ctx.lineCap = 'round';
+    for (let arm = 0; arm < 5; arm++) {
+      ctx.strokeStyle = arm % 2 ? '#8a48ff' : '#d9b0ff';
+      ctx.lineWidth = size * 0.09;
+      ctx.globalAlpha = alpha * 0.5;
+      ctx.beginPath();
+      for (let i = 0; i <= 18; i++) {
+        const t = i / 18;
+        const angle = (arm / 5) * TAU + this.time * 4.5 + t * 2.6;
+        const r = size * (2.9 - 1.75 * t);
+        ctx.lineTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r * 0.86);
+      }
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-0.32);
+    this.drawDisc(ctx, size, alpha, Math.PI, TAU);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#030007';
+    ctx.beginPath();
+    ctx.arc(0, 0, size, 0, TAU);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const [width, color, strength] of [[0.42, '#7a2cff', 0.5], [0.2, '#c58bff', 0.8], [0.08, '#ffffff', 1]] as const) {
+      ctx.globalAlpha = alpha * strength;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = size * width;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 1.06, 0, TAU);
+      ctx.stroke();
+    }
+    this.drawDisc(ctx, size, alpha, 0, Math.PI);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  /** Half of the flat disc: the far half goes behind the core, the near half in front. */
+  private drawDisc(ctx: CanvasRenderingContext2D, size: number, alpha: number, from: number, to: number): void {
+    ctx.lineCap = 'butt';
+    for (const [radius, width, color, strength] of [[2.15, 0.5, '#5a1fd0', 0.45], [1.85, 0.3, '#a45cff', 0.7], [1.6, 0.12, '#f6e8ff', 0.95]] as const) {
+      ctx.globalAlpha = alpha * strength;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = size * width;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, size * radius, size * radius * 0.3, 0, from, to);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Grows after release, throbs in flight and collapses just before the burst. */
+function orbSize(orb: Orb): number {
+  const left = POWERS.blackhole.lifeMs - orb.ageMs;
+  const grow = 26 + 20 * Math.min(1, orb.ageMs / 700);
+  const collapse = Math.min(1, Math.max(0, left) / 220);
+  return grow * (0.15 + 0.85 * collapse) * (1 + Math.sin(orb.ageMs / 110) * 0.04);
+}
+
+/** Runs `action` this many times on average, so rates do not depend on frame rate. */
+function times(average: number, action: () => void): void {
+  for (let n = Math.floor(average + Math.random()); n > 0; n--) action();
+}
