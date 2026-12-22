@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Only this site may be contacted: webcam data and library metrics cannot leave the device. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:; form-action 'none'" />
+    <link rel="icon" href="data:," />
+    <title>Elemental Shadow Arena - Hand Lab</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Hand Lab</h1>
+        <p id="stats"></p>
+      </header>
+      <div class="layout">
+        <section class="stage">
+          <canvas id="preview" width="640" height="480"></canvas>
+          <div id="overlay">
+            <p id="message">The game reads your hand movements through the webcam. Video stays on this device and is never recorded or uploaded.</p>
+            <button id="start">Start camera</button>
+          </div>
+          <p id="hint" hidden>Show your hands</p>
+        </section>
+        <aside>
+          <section class="card move">
+            <h2>Move hand <span id="move-side"></span></h2>
+            <p class="gesture" id="move-name">-</p>
+            <p class="fingers" id="move-fingers"></p>
+          </section>
+          <section class="card power">
+            <h2>Power hand <span id="power-side"></span></h2>
+            <p class="gesture" id="power-name">-</p>
+            <p class="fingers" id="power-fingers"></p>
+          </section>
+          <section class="card">
+            <h2>Actions fired</h2>
+            <ol id="log"></ol>
+          </section>
+          <div class="buttons">
+            <button id="neutral">Set neutral (N)</button>
+            <button id="swap">Swap hands (X)</button>
+          </div>
+        </aside>
+      </div>
+      <video id="video" playsinline muted></video>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
