@@ -31,10 +31,12 @@ describe('Powers', () => {
     expect(powers.bolts).toHaveLength(0);
   });
 
-  it('bursts a black hole at the end of its life', () => {
+  it('flies a black hole to the target, holds on, then bursts', () => {
     const powers = new Powers();
-    const events = run(powers, 'blackhole', POWERS.blackhole.lifeMs + 200);
-    expect(events.map(([type]) => type)).toEqual(['orb-release', 'orb-burst']);
+    const events = run(powers, 'blackhole', 3000);
+    expect(events.map(([type]) => type)).toEqual(['orb-release', 'orb-attach', 'orb-burst']);
+    expect(events[1][1]).toBeLessThan(800);
+    expect(events[2][1] - events[1][1]).toBeCloseTo(POWERS.blackhole.holdMs, -2);
     expect(powers.orbs).toHaveLength(0);
   });
 

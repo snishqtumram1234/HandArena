@@ -42,8 +42,12 @@ export const GESTURE = {
 export const MOVE = {
   smoothingMs: 60,
   /** Start walking beyond this offset, stop again below the smaller one. */
-  walkStart: 0.7,
-  walkStop: 0.45,
+  walkStart: 0.55,
+  walkStop: 0.35,
+  /** Keep neutral this far from the frame edge, so the whole hand stays visible while walking. */
+  edgeRoom: 2.1,
+  /** But never push neutral further in than this share of the frame width. */
+  maxEdgeShare: 0.38,
   /** Jump: rise this far within the window. */
   jumpRise: 0.7,
   jumpWindowMs: 180,
@@ -72,7 +76,8 @@ export const POWERS = {
   /** Speeds are in world units per second. */
   fire: { speed: 620 },
   lightning: { warningMs: 250, strikeMs: 380 },
-  blackhole: { speed: 260, lifeMs: 2700 },
+  /** Flies to the target, holds on to it, then bursts. */
+  blackhole: { speed: 1250, holdMs: 750 },
 };
 
 /** Visual tuning only: nothing here changes the fight. */
@@ -82,7 +87,7 @@ export const EFFECTS = {
   /** Particles feel an orb's pull within this distance. */
   pullRadius: 380,
   pullStrength: 1500,
-  shake: { fire: 9, lightning: 13, blackhole: 22 },
+  shake: { fire: 9, lightning: 13, attach: 8, blackhole: 22 },
   /** Used when the system asks for reduced motion. */
   reducedShake: 0,
   reducedLight: 0.35,

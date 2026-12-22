@@ -95,6 +95,19 @@ describe('MoveHand', () => {
     expect(at(-1.2, now + 1500)).toBe(-1);
   });
 
+  it('keeps neutral away from both frame edges', () => {
+    const neutralAt = (x: number) => {
+      const move = new MoveHand();
+      move.update(hand(OPEN, x), 0);
+      move.setNeutral();
+      return move.neutral!.x;
+    };
+    const room = MOVE.edgeRoom * PALM;
+    expect(neutralAt(0.1)).toBeCloseTo(room);
+    expect(neutralAt(1.3)).toBeCloseTo(4 / 3 - room);
+    expect(neutralAt(0.6)).toBeCloseTo(0.6, 1);
+  });
+
   it('blocks with a fist', () => {
     const { move, now } = ready();
     move.update(hand(FIST), now);

@@ -57,7 +57,7 @@ Position is measured from a neutral point saved during calibration.
 | Index finger only | Strike | 0 | 5 | Fast close-range hit |
 | Open palm | Fire | 20 | 10 | Fireball, medium speed, can be jumped |
 | Index + middle finger | Lightning | 30 | 14 | Near-instant bolt after a 250 ms visible warning |
-| Hold fist 700 ms, then open | Black hole | 60 | 25 | Slow orb that pulls the opponent in, then bursts |
+| Hold fist 700 ms, then open | Black hole | 60 | 25 | Fast orb that attaches to the opponent, pulls them in, then bursts |
 
 - Actions fire when a gesture **begins**, not on every frame. The player must change gesture to cast again.
 - Opening the hand after a charged fist releases the black hole and must **not** also cast fire. Ignore open palm for 400 ms after release.

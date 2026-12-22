@@ -126,6 +126,12 @@ export class PowerEffects {
         this.flash('blackhole', x, y, 280, 0.4);
         this.ring(x, y, 120, 0.4, 8, '#c58bff');
         break;
+      case 'orb-attach':
+        this.flash('blackhole', x, y, 360, 0.35);
+        this.ring(x, y, 170, 0.35, 12, '#d9b0ff');
+        this.addShake(EFFECTS.shake.attach);
+        this.sparks(x, y, 40, 700, '#e2c4ff', Math.PI);
+        break;
       case 'orb-burst':
         this.flash('blackhole', x, y, 620, 0.8);
         this.ring(x, y, 420, 0.75, 26, '#a45cff');
@@ -210,7 +216,16 @@ export class PowerEffects {
 
   private feedOrb(orb: Orb, dt: number): void {
     const size = orbSize(orb);
-    times(170 * dt, () => this.orbiter(orb.x, orb.y, random(130, 330), 1.6));
+    if (orb.heldMs === null) {
+      // A violet wake shows the speed.
+      times(260 * dt, () =>
+        this.particles.add({
+          x: orb.x - random(20, 70), y: orb.y + random(-32, 32), vx: random(60, 420), vy: random(-40, 40), drag: 2,
+          life: random(0.25, 0.6), size: random(10, 30), endSize: 0, alpha: 0.6, sprites: VOID,
+        }),
+      );
+    }
+    times((orb.heldMs === null ? 80 : 380) * dt, () => this.orbiter(orb.x, orb.y, random(130, 330), 1.6));
     // Dust torn off the ground below.
     times(45 * dt, () => {
       const x = orb.x + random(-210, 210);
@@ -408,12 +423,12 @@ export class PowerEffects {
   }
 }
 
-/** Grows after release, throbs in flight and collapses just before the burst. */
+/** Grows as it flies, swells while holding the target and collapses just before the burst. */
 function orbSize(orb: Orb): number {
-  const left = POWERS.blackhole.lifeMs - orb.ageMs;
-  const grow = 26 + 20 * Math.min(1, orb.ageMs / 700);
-  const collapse = Math.min(1, Math.max(0, left) / 220);
-  return grow * (0.15 + 0.85 * collapse) * (1 + Math.sin(orb.ageMs / 110) * 0.04);
+  const held = orb.heldMs ?? 0;
+  const grow = 26 + 12 * Math.min(1, orb.ageMs / 250) + 18 * Math.min(1, held / 300);
+  const collapse = Math.min(1, Math.max(0, POWERS.blackhole.holdMs - held) / 160);
+  return grow * (0.15 + 0.85 * collapse) * (1 + Math.sin(orb.ageMs / 60) * 0.04);
 }
 
 /** Runs `action` this many times on average, so rates do not depend on frame rate. */

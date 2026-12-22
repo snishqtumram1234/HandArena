@@ -16,10 +16,12 @@ export interface Orb {
   x: number;
   y: number;
   ageMs: number;
+  /** Time since it reached the target, or null while flying. */
+  heldMs: number | null;
 }
 
 export type PowerEvent = {
-  type: 'fire-cast' | 'fire-end' | 'bolt-warning' | 'bolt-strike' | 'orb-release' | 'orb-burst';
+  type: 'fire-cast' | 'fire-end' | 'bolt-warning' | 'bolt-strike' | 'orb-release' | 'orb-attach' | 'orb-burst';
   x: number;
   y: number;
 };
@@ -56,10 +58,18 @@ export class Powers {
 
     for (const orb of this.orbs) {
       orb.ageMs += dtMs;
-      orb.x += POWERS.blackhole.speed * dt;
+      if (orb.heldMs !== null) {
+        orb.heldMs += dtMs;
+        continue;
+      }
+      orb.x = Math.min(POWERS.endX, orb.x + POWERS.blackhole.speed * dt);
+      if (orb.x >= POWERS.endX) {
+        orb.heldMs = 0;
+        this.emit('orb-attach', orb.x, orb.y);
+      }
     }
     this.orbs = this.orbs.filter((orb) => {
-      if (orb.ageMs < POWERS.blackhole.lifeMs) return true;
+      if (orb.heldMs === null || orb.heldMs < POWERS.blackhole.holdMs) return true;
       this.emit('orb-burst', orb.x, orb.y);
       return false;
     });
@@ -86,7 +96,7 @@ export class Powers {
       this.bolts.push({ ageMs: 0, striking: false });
       this.emit('bolt-warning', x, y);
     } else {
-      this.orbs.push({ x, y, ageMs: 0 });
+      this.orbs.push({ x, y, ageMs: 0, heldMs: null });
       this.emit('orb-release', x, y);
     }
   }

@@ -112,6 +112,8 @@ export interface MoveState {
 export class MoveHand {
   readonly shape = new StableShape();
   neutral: Point | null = null;
+  /** Frame width in landmark units (frame heights). */
+  frameWidth = 4 / 3;
   /** Smoothed palm centre and size. */
   position: Point | null = null;
   palm = 0;
@@ -123,7 +125,9 @@ export class MoveHand {
 
   setNeutral(): boolean {
     if (!this.position) return false;
-    this.neutral = { ...this.position };
+    const room = Math.min(MOVE.edgeRoom * this.palm, MOVE.maxEdgeShare * this.frameWidth);
+    const x = Math.min(Math.max(this.position.x, room), this.frameWidth - room);
+    this.neutral = { x, y: this.position.y };
     this.walk = 0;
     return true;
   }

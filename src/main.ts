@@ -92,6 +92,7 @@ function readHands(now: number): void {
   powerPoints = identity.get(powerSide(), now);
   if (movePoints || powerPoints) handsSeenAt = now;
 
+  if (video.videoHeight) moveHand.frameWidth = video.videoWidth / video.videoHeight;
   moveState = moveHand.update(movePoints, now);
   if (moveState.jump) lastJumpAt = now;
   handAction = powerHand.update(powerPoints && classifyShape(powerPoints), now) ?? handAction;
