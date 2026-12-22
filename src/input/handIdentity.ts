@@ -24,10 +24,10 @@ export class HandIdentity {
   update(detections: Detection[], now: number): void {
     for (const side of SIDES) {
       const slot = this.slots[side];
-      if (!slot) continue;
-      const mislabelled = slot.mismatchSince !== null && now - slot.mismatchSince >= IDENTITY.relabelMs;
-      if (mislabelled || now - slot.seenAt > IDENTITY.rememberMs) this.slots[side] = null;
+      if (slot && now - slot.seenAt > IDENTITY.rememberMs) this.slots[side] = null;
     }
+    // A lasting disagreement means the hands may be swapped, so decide both again.
+    if (SIDES.some((side) => this.mislabelled(side, now))) this.slots = { Left: null, Right: null };
 
     const hands = removeDuplicates(detections).slice(0, 2);
     if (hands.length === 1) {
@@ -35,8 +35,13 @@ export class HandIdentity {
       this.assign(side, hands[0], now);
     } else if (hands.length === 2) {
       const [a, b] = hands;
-      const straight = this.cost(a, 'Left') + this.cost(b, 'Right');
-      const crossed = this.cost(a, 'Right') + this.cost(b, 'Left');
+      const fresh = !this.slots.Left && !this.slots.Right;
+      const pair = (left: Detection, right: Detection) => {
+        const crossed = palmCenter(left.points).x > palmCenter(right.points).x;
+        return this.cost(left, 'Left') + this.cost(right, 'Right') + (fresh && crossed ? IDENTITY.crossedCost : 0);
+      };
+      const straight = pair(a, b);
+      const crossed = pair(b, a);
       this.assign('Left', straight <= crossed ? a : b, now);
       this.assign('Right', straight <= crossed ? b : a, now);
     }
@@ -46,6 +51,11 @@ export class HandIdentity {
   get(side: Side, now: number): Point[] | null {
     const slot = this.slots[side];
     return slot && now - slot.seenAt < IDENTITY.holdLostMs ? slot.points : null;
+  }
+
+  private mislabelled(side: Side, now: number): boolean {
+    const since = this.slots[side]?.mismatchSince ?? null;
+    return since !== null && now - since >= IDENTITY.relabelMs;
   }
 
   private cost(hand: Detection, side: Side): number {

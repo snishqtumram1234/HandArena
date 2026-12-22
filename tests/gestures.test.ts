@@ -78,7 +78,7 @@ describe('MoveHand', () => {
   function ready(): { move: MoveHand; now: number } {
     const move = new MoveHand();
     let now = 0;
-    for (; now <= MOVE.autoNeutralMs; now += STEP) move.update(hand(OPEN), now);
+    for (; now <= MOVE.restMs + STEP; now += STEP) move.update(hand(OPEN), now);
     return { move, now };
   }
 
@@ -106,6 +106,29 @@ describe('MoveHand', () => {
     expect(neutralAt(0.1)).toBeCloseTo(room);
     expect(neutralAt(1.3)).toBeCloseTo(4 / 3 - room);
     expect(neutralAt(0.6)).toBeCloseTo(0.6, 1);
+  });
+
+  it('sets neutral where the hand comes to rest, not where it first appears', () => {
+    const move = new MoveHand();
+    let now = 0;
+    // The hand enters from the right for well over a second, then rests on the left.
+    for (; now <= 1500; now += STEP) move.update(hand(OPEN, 1 - (now / 1500) * 0.6), now);
+    expect(move.neutral).toBeNull();
+    for (; now <= 2500; now += STEP) move.update(hand(OPEN, 0.4), now);
+    expect(move.neutral!.x).toBeCloseTo(0.4, 1);
+    expect(move.update(hand(OPEN, 0.4), now).walk).toBe(0);
+  });
+
+  it('keeps neutral through a short loss and sets a new one after a long loss', () => {
+    const { move, now } = ready();
+    const first = move.neutral!.x;
+    move.update(null, now);
+    move.update(hand(OPEN, 0.8), now + 500);
+    expect(move.neutral!.x).toBe(first);
+    move.update(null, now + 520);
+    const back = now + 520 + MOVE.forgetNeutralMs;
+    for (let t = back; t < back + 1000; t += STEP) move.update(hand(OPEN, 0.8), t);
+    expect(move.neutral!.x).toBeCloseTo(0.8, 1);
   });
 
   it('blocks with a fist', () => {

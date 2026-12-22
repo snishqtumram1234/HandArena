@@ -1,14 +1,16 @@
 import { ARENA, EFFECTS, GAME, UI } from './config';
 import type { PowerAction } from './game/intent';
-import { Powers } from './game/powers';
+import { mergeIntents } from './game/intent';
+import { Game } from './game/game';
 import { startCamera } from './input/camera';
 import { MoveHand, PowerHand, classifyShape, extendedFingers } from './input/gestures';
 import type { MoveState, Shape } from './input/gestures';
 import { HandIdentity } from './input/handIdentity';
 import { HandTracker } from './input/handTracker';
-import { KeyboardPower } from './input/keyboard';
+import { KeyboardInput } from './input/keyboard';
 import type { Point, Side } from './input/landmarks';
 import { Arena } from './render/arena';
+import { FighterView } from './render/fighterView';
 import { HandAura } from './render/handAura';
 import type { AuraElement } from './render/handAura';
 import { PowerEffects } from './render/powerEffects';
@@ -41,10 +43,11 @@ const previewCtx = element<HTMLCanvasElement>('preview').getContext('2d')!;
 const startButton = element<HTMLButtonElement>('start');
 const message = element('message');
 
-const powers = new Powers();
-const keyboard = new KeyboardPower();
+const game = new Game();
+const keyboard = new KeyboardInput();
 const arena = new Arena();
 const effects = new PowerEffects(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const fighterView = new FighterView(game.player);
 const aura = new HandAura();
 
 let tracker: HandTracker | null = null;
@@ -55,7 +58,9 @@ let moveSide: Side = 'Left';
 let moveState: MoveState = { walk: 0, block: false, jump: false };
 let movePoints: Point[] | null = null;
 let powerPoints: Point[] | null = null;
+/** Waiting for the next game update. */
 let handAction: PowerAction | null = null;
+let handJump = false;
 let lastJumpAt = -Infinity;
 let lastAction: { action: PowerAction; at: number } | null = null;
 let handsSeenAt = 0;
@@ -79,6 +84,7 @@ function swapHands(): void {
   moveSide = powerSide();
   moveHand = new MoveHand();
   powerHand = new PowerHand();
+  moveState = { walk: 0, block: false, jump: false };
   setText('power-side', `(${powerSide().toLowerCase()})`);
 }
 
@@ -94,20 +100,25 @@ function readHands(now: number): void {
 
   if (video.videoHeight) moveHand.frameWidth = video.videoWidth / video.videoHeight;
   moveState = moveHand.update(movePoints, now);
-  if (moveState.jump) lastJumpAt = now;
+  if (moveState.jump) {
+    lastJumpAt = now;
+    handJump = true;
+  }
   handAction = powerHand.update(powerPoints && classifyShape(powerPoints), now) ?? handAction;
 }
 
 /** One fixed game update. */
 function step(now: number): void {
-  const keys = keyboard.take(now);
-  const action = handAction ?? keys.action;
+  const hands = { move: moveState.walk, jump: handJump, block: moveState.block, action: handAction, charge: powerHand.charge };
   handAction = null;
+  handJump = false;
+  const intent = mergeIntents(hands, keyboard.take(now));
+  const { action } = intent;
   if (action) {
     lastAction = { action, at: now };
     log(ACTION_NAMES[action]);
   }
-  powers.step({ action, charge: Math.max(powerHand.charge, keys.charge) }, GAME.stepMs);
+  game.step(intent, GAME.stepMs);
 }
 
 function moveName(now: number): string {
@@ -145,7 +156,8 @@ function renderArena(): void {
   arenaCtx.fillRect(0, 0, ARENA.width, ARENA.height);
   effects.applyShake(arenaCtx);
   arena.draw(arenaCtx);
-  effects.draw(arenaCtx, powers);
+  fighterView.draw(arenaCtx);
+  effects.draw(arenaCtx, game.powers);
 }
 
 function renderPreview(now: number, dt: number): void {
@@ -187,7 +199,9 @@ function frame(): void {
   for (owedMs += elapsed; owedMs >= GAME.stepMs; owedMs -= GAME.stepMs) step(now);
   const dt = elapsed / 1000;
   arena.update(dt);
-  effects.update(dt, powers, powers.takeEvents());
+  const events = game.takeEvents();
+  fighterView.update(dt, events, owedMs / 1000);
+  effects.update(dt, game.powers, events);
   renderArena();
   if (tracker) {
     void tracker.send(video, now);
@@ -201,6 +215,7 @@ function stopHands(text: string): void {
   tracker = null;
   identity = new HandIdentity();
   powerHand = new PowerHand();
+  moveState = { walk: 0, block: false, jump: false };
   movePoints = powerPoints = null;
   const stream = video.srcObject;
   if (stream instanceof MediaStream) stream.getTracks().forEach((track) => track.stop());

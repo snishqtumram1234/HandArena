@@ -40,6 +40,30 @@ describe('HandIdentity', () => {
     expect(id.get('Left', IDENTITY.relabelMs + 300)).toBeNull();
   });
 
+  it('uses screen position when both hands get the same label', () => {
+    for (const label of ['Left', 'Right'] as const) {
+      const [left, right] = [at(label, 0.3), at(label, 1)];
+      for (const order of [[left, right], [right, left]]) {
+        const id = new HandIdentity();
+        id.update(order, 0);
+        expect(id.get('Left', 0)).toBe(left.points);
+        expect(id.get('Right', 0)).toBe(right.points);
+      }
+    }
+  });
+
+  it('recovers when the first hand seen was given the wrong side', () => {
+    const id = new HandIdentity();
+    id.update([at('Left', 1)], 0);
+    const end = IDENTITY.relabelMs + 200;
+    let left = at('Left', 0.3);
+    for (let t = 30; t <= end; t += 30) {
+      left = at('Left', 0.3);
+      id.update([left, at('Left', 1)], t);
+    }
+    expect(id.get('Left', end)).toBe(left.points);
+  });
+
   it('holds a lost hand briefly, then drops it', () => {
     const id = new HandIdentity();
     id.update([at('Left', 0.3)], 0);

@@ -40,6 +40,8 @@ export const FLAME = [glow('#fffbe0', '#ffd257aa'), glow('#ffe08a', '#ff9a1f99')
 export const VOID = [glow('#f4e6ff', '#b36bffaa'), glow('#c58bff', '#7a35f099'), glow('#7d3ce0', '#3c148a80')];
 export const SPARK_BLUE = [glow('#ffffff', '#7cc8ffaa'), glow('#a8dcff', '#2f8dff99')];
 
+export const DUST = [glow('#ffb98a80', '#c9785a50')];
+
 export const LIGHT = {
   fire: glow('#ffb45a', '#ff6a1466'),
   lightning: glow('#bfe4ff', '#2f8dff66'),

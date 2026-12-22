@@ -119,7 +119,8 @@ export class MoveHand {
   palm = 0;
   private walk: -1 | 0 | 1 = 0;
   private lastUpdate = 0;
-  private visibleSince = 0;
+  /** Where the hand settled, and since when. */
+  private rest: { x: number; y: number; since: number } | null = null;
   private jumpReadyAt = -Infinity;
   private history: Array<{ y: number; at: number }> = [];
 
@@ -137,6 +138,7 @@ export class MoveHand {
     if (!points) {
       this.shape.reset();
       this.position = null;
+      this.rest = null;
       this.history = [];
       this.walk = 0;
       return { walk: 0, block: false, jump: false };
@@ -145,9 +147,9 @@ export class MoveHand {
     const center = palmCenter(points);
     const size = palmSize(points);
     if (!this.position) {
+      if (now - this.lastUpdate > MOVE.forgetNeutralMs) this.neutral = null;
       this.position = center;
       this.palm = size;
-      this.visibleSince = now;
     } else {
       const k = 1 - Math.exp(-(now - this.lastUpdate) / MOVE.smoothingMs);
       this.position = {
@@ -159,7 +161,7 @@ export class MoveHand {
     this.lastUpdate = now;
     this.shape.update(classifyShape(points), now);
 
-    if (!this.neutral && now - this.visibleSince >= MOVE.autoNeutralMs) this.setNeutral();
+    if (!this.neutral && this.resting(now)) this.setNeutral();
     if (this.neutral) {
       const offset = (this.position.x - this.neutral.x) / this.palm;
       const side = offset < 0 ? -1 : 1;
@@ -168,6 +170,14 @@ export class MoveHand {
     }
 
     return { walk: this.walk, block: this.shape.current === 'fist', jump: this.detectJump(center.y, now) };
+  }
+
+  private resting(now: number): boolean {
+    const { x, y } = this.position!;
+    if (!this.rest || Math.hypot(x - this.rest.x, y - this.rest.y) > MOVE.restRange * this.palm) {
+      this.rest = { x, y, since: now };
+    }
+    return now - this.rest.since >= MOVE.restMs;
   }
 
   private detectJump(y: number, now: number): boolean {

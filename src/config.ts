@@ -21,6 +21,8 @@ export const IDENTITY = {
   /** Cost of filling an empty slot with a matching / mismatching label. */
   newHandCost: 0.3,
   newHandMismatchCost: 0.8,
+  /** Cost of two new hands being crossed. Decides when both get the same label. */
+  crossedCost: 0.2,
   /** If labels disagree this long without a break, trust the label. */
   relabelMs: 800,
   /** Two detections closer than this many palm sizes are the same hand. */
@@ -42,18 +44,22 @@ export const GESTURE = {
 export const MOVE = {
   smoothingMs: 60,
   /** Start walking beyond this offset, stop again below the smaller one. */
-  walkStart: 0.55,
-  walkStop: 0.35,
+  walkStart: 0.45,
+  walkStop: 0.28,
   /** Keep neutral this far from the frame edge, so the whole hand stays visible while walking. */
-  edgeRoom: 2.1,
+  edgeRoom: 1,
   /** But never push neutral further in than this share of the frame width. */
-  maxEdgeShare: 0.38,
+  maxEdgeShare: 0.16,
   /** Jump: rise this far within the window. */
   jumpRise: 0.7,
   jumpWindowMs: 180,
   jumpCooldownMs: 500,
-  /** Phase 1 only: take neutral automatically after the hand is visible this long. */
-  autoNeutralMs: 1000,
+  /** Until calibration exists, neutral is set where the hand first rests this long. */
+  restMs: 600,
+  /** Moving further than this, in palm sizes, means the hand is not resting. */
+  restRange: 0.25,
+  /** A hand that was gone this long gets a new neutral when it comes back. */
+  forgetNeutralMs: 1500,
 };
 
 export const UI = { showHandsMs: 2000, actionFlashMs: 600, logSize: 7 };
@@ -68,16 +74,35 @@ export const GAME = {
 };
 
 export const POWERS = {
-  /** Where the caster's hand is, and how far powers reach. */
-  castX: 230,
-  castY: 440,
+  /** How far powers reach until there is an opponent to hit. */
   endX: 1130,
-  cooldownMs: 300,
   /** Speeds are in world units per second. */
   fire: { speed: 620 },
   lightning: { warningMs: 250, strikeMs: 380 },
   /** Flies to the target, holds on to it, then bursts. */
   blackhole: { speed: 1250, holdMs: 750 },
+};
+
+/** Distances are in world units and speeds in world units per second. */
+export const FIGHTER = {
+  startX: 250,
+  minX: 90,
+  maxX: 900,
+  walkSpeed: 310,
+  /** Share of walking speed kept while charging a black hole. */
+  chargeWalk: 0.5,
+  acceleration: 2800,
+  /** Peak of about 200 units, high enough to clear a fireball. */
+  jumpSpeed: 1070,
+  gravity: 2860,
+  landMs: 140,
+  /** Where powers leave the body, measured from the feet. */
+  hand: { x: 70, y: 150 },
+  /** An input that arrives while busy still counts for this long. */
+  bufferMs: 250,
+  /** How long each action keeps the fighter busy. */
+  busyMs: { strike: 300, fire: 340, lightning: 470, blackhole: 360 },
+  strike: { hitMs: 90, reach: 100, lunge: 190 },
 };
 
 /** Visual tuning only: nothing here changes the fight. */
