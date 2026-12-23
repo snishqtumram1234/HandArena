@@ -1,6 +1,6 @@
 import { ARENA, EFFECTS, POWERS } from '../config';
 import type { GameEvent } from '../game/events';
-import type { Orb, Powers } from '../game/powers';
+import type { Bolt, Fireball, Orb, Powers } from '../game/powers';
 import { drawBolt, makeBolt } from './lightning';
 import type { Path } from './lightning';
 import { ParticlePool, random } from './particles';
@@ -36,12 +36,10 @@ export class PowerEffects {
   private readonly particles = new ParticlePool(EFFECTS.maxParticles);
   private rings: Ring[] = [];
   private flashes: Flash[] = [];
-  private bolt: Path[] = [];
-  private boltAge = 0;
+  /** The current jagged shape of each bolt. */
+  private readonly shapes = new WeakMap<Bolt, { paths: Path[]; age: number }>();
   private time = 0;
   private shake = 0;
-  /** The caster's hand. */
-  private hand = { x: 0, y: 0 };
 
   constructor(private readonly reduced: boolean) {}
 
@@ -49,20 +47,26 @@ export class PowerEffects {
     return this.particles.count;
   }
 
-  update(dt: number, powers: Powers, events: GameEvent[]): void {
+  update(dt: number, all: Powers[], events: GameEvent[]): void {
     this.time += dt;
-    this.hand = powers.hand;
     this.shake *= Math.exp(-dt * 7);
     for (const event of events) this.react(event);
 
-    for (const ball of powers.fireballs) this.trailFire(ball.x, ball.y, dt);
-    this.updateBolts(dt, powers);
-    if (powers.charge > 0) this.gather(powers.charge, dt);
-    for (const orb of powers.orbs) this.feedOrb(orb, dt);
+    for (const powers of all) {
+      for (const ball of powers.fireballs) this.trailFire(ball, dt);
+      for (const bolt of powers.bolts) this.updateBolt(bolt, dt);
+      if (powers.charge > 0) this.gather(powers.hand, powers.charge, dt);
+      for (const orb of powers.orbs) this.feedOrb(orb, dt);
+    }
 
     this.particles.update(dt);
     this.rings = this.rings.filter((r) => (r.age += dt) < r.life);
     this.flashes = this.flashes.filter((f) => (f.age += dt) < f.life);
+  }
+
+  /** Share of particles to show, 0 to 1. */
+  set detail(share: number) {
+    this.particles.detail = share;
   }
 
   /** Moves the camera. Call before drawing the arena. */
@@ -71,34 +75,36 @@ export class PowerEffects {
     ctx.translate(Math.sin(this.time * 71) * this.shake, Math.sin(this.time * 97 + 1) * this.shake * 0.7);
   }
 
-  draw(ctx: CanvasRenderingContext2D, powers: Powers): void {
-    const { x: castX, y: castY } = this.hand;
+  draw(ctx: CanvasRenderingContext2D, all: Powers[]): void {
+    const fireballs = all.flatMap((p) => p.fireballs);
+    const orbs = all.flatMap((p) => p.orbs);
+    const charging = all.filter((p) => p.charge > 0);
     ctx.save();
     // Darkness around black holes goes under every light.
-    for (const orb of powers.orbs) this.drawShade(ctx, orb.x, orb.y, orbSize(orb) * 5);
-    if (powers.charge > 0) this.drawShade(ctx, castX, castY, 130 * powers.charge);
+    for (const orb of orbs) this.drawShade(ctx, orb.x, orb.y, orbSize(orb) * 5);
+    for (const { hand, charge } of charging) this.drawShade(ctx, hand.x, hand.y, 130 * charge);
 
     ctx.globalCompositeOperation = 'lighter';
-    for (const ball of powers.fireballs) this.light(ctx, 'fire', ball.x, ball.y, 230, 0.5);
-    for (const orb of powers.orbs) this.light(ctx, 'blackhole', orb.x, orb.y, 260, 0.45);
-    if (powers.charge > 0) this.light(ctx, 'blackhole', castX, castY, 190 * powers.charge, 0.45);
+    for (const ball of fireballs) this.light(ctx, 'fire', ball.x, ball.y, 230, 0.5);
+    for (const orb of orbs) this.light(ctx, 'blackhole', orb.x, orb.y, 260, 0.45);
+    for (const { hand, charge } of charging) this.light(ctx, 'blackhole', hand.x, hand.y, 190 * charge, 0.45);
     for (const f of this.flashes) {
       const fade = (1 - f.age / f.life) ** 2;
       this.light(ctx, f.element, f.x, f.y, f.radius, fade * (this.reduced ? EFFECTS.reducedLight : 0.85));
     }
 
-    for (const ball of powers.fireballs) this.drawFlames(ctx, ball.x, ball.y, Math.min(1, 0.15 + ball.ageMs / 330));
+    for (const ball of fireballs) this.drawFlames(ctx, ball);
     this.particles.draw(ctx);
-    for (const ball of powers.fireballs) this.drawFireCore(ctx, ball.x, ball.y);
+    for (const ball of fireballs) this.drawFireCore(ctx, ball);
     this.drawRings(ctx);
-    this.drawBolts(ctx, powers);
+    for (const powers of all) for (const bolt of powers.bolts) this.drawBolt(ctx, bolt);
 
-    for (const orb of powers.orbs) this.drawOrb(ctx, orb.x, orb.y, orbSize(orb), 1);
-    if (powers.charge > 0) this.drawCharge(ctx, powers.charge);
+    for (const orb of orbs) this.drawOrb(ctx, orb.x, orb.y, orbSize(orb), 1);
+    for (const { hand, charge } of charging) this.drawCharge(ctx, hand, charge);
     ctx.restore();
   }
 
-  private react({ type, x, y }: GameEvent): void {
+  private react({ type, x, y, dir, power, fromX = x }: GameEvent): void {
     switch (type) {
       case 'jump':
         this.dust(x, y, 12, 120);
@@ -107,12 +113,32 @@ export class PowerEffects {
         this.dust(x, y, 20, 190);
         break;
       case 'strike':
-        this.sparks(x, y, 5, 260, '#ffe2bd', 0.9);
+        this.sparks(x, y, 5, 260, '#ffe2bd', 0.9, dir);
+        break;
+      case 'hit':
+        // Powers bring their own impact, so only strikes need a full one.
+        this.sparks(x + dir * -14, y, 18, 620, '#fff0d8', 1.1, dir);
+        if (power === 'strike') {
+          this.ring(x - dir * 14, y, 62, 0.2, 7, '#ffe9cf');
+          this.addShake(EFFECTS.shake.strike);
+        }
+        break;
+      case 'block':
+        this.ring(x - dir * 40, y, 74, 0.24, 6, '#ffdcb0');
+        this.sparks(x - dir * 40, y, 16, 480, '#ffdcb0', 1.2, -dir as 1 | -1);
+        this.addShake(EFFECTS.shake.block);
+        break;
+      case 'ko':
+        this.ring(x, y, 330, 0.7, 15, '#fff0d8');
+        this.sparks(x, y, 60, 950, '#fff0d8', Math.PI);
+        this.addShake(EFFECTS.shake.ko);
+        break;
+      case 'no-energy':
         break;
       case 'fire-cast':
         this.flash('fire', x, y, 210, 0.3);
-        for (let i = 0; i < 26; i++) this.flame(x, y, random(60, 420), random(-0.7, 0.7), random(14, 28));
-        this.sparks(x, y, 14, 420, '#ffc46b', 0.8);
+        for (let i = 0; i < 26; i++) this.flame(x, y, random(60, 420) * dir, random(-0.7, 0.7), random(14, 28));
+        this.sparks(x, y, 14, 420, '#ffc46b', 0.8, dir);
         break;
       case 'fire-end':
         this.flash('fire', x, y, 430, 0.55);
@@ -123,13 +149,11 @@ export class PowerEffects {
         break;
       case 'bolt-warning':
         this.flash('lightning', x, y, 130, 0.25);
-        this.boltAge = BOLT_REDRAW;
         break;
       case 'bolt-strike':
-        this.boltAge = BOLT_REDRAW;
         this.flash('lightning', x, y, 480, 0.5);
-        this.flash('lightning', (x + this.hand.x) / 2, y, 560, 0.35);
-        this.flash('lightning', this.hand.x, y, 260, 0.35);
+        this.flash('lightning', (x + fromX) / 2, y, 560, 0.35);
+        this.flash('lightning', fromX, y, 260, 0.35);
         this.ring(x, y, 150, 0.35, 9, '#8fd0ff');
         this.addShake(EFFECTS.shake.lightning);
         this.sparks(x, y, 70, 900, '#b9e4ff', Math.PI);
@@ -176,12 +200,12 @@ export class PowerEffects {
     });
   }
 
-  private sparks(x: number, y: number, count: number, speed: number, color: string, spread: number): void {
+  private sparks(x: number, y: number, count: number, speed: number, color: string, spread: number, dir: 1 | -1 = 1): void {
     for (let i = 0; i < count; i++) {
       const angle = random(-spread, spread);
       const v = random(speed * 0.2, speed);
       this.particles.add({
-        x, y, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v - 60, gravity: 780, drag: 1.1,
+        x, y, vx: Math.cos(angle) * v * dir, vy: Math.sin(angle) * v - 60, gravity: 780, drag: 1.1,
         life: random(0.3, 1), size: random(1.2, 3), endSize: 0.4, streak: color,
       });
     }
@@ -195,32 +219,30 @@ export class PowerEffects {
     });
   }
 
-  private trailFire(x: number, y: number, dt: number): void {
+  private trailFire({ x, y, dir }: Fireball, dt: number): void {
     times(190 * dt, () => {
       const size = random(18, 46);
       this.particles.add({
-        x: x - random(0, 40), y: y + random(-24, 24), vx: random(-40, 260), vy: random(-60, 40), gravity: -230, drag: 1.6,
+        x: x - dir * random(0, 40), y: y + random(-24, 24), vx: dir * random(-40, 260), vy: random(-60, 40), gravity: -230, drag: 1.6,
         life: random(0.35, 1), size, endSize: size * 0.2, alpha: 0.42, sprites: FLAME,
       });
     });
     times(80 * dt, () =>
       this.particles.add({
-        x, y: y + random(-12, 12), vx: random(-160, 240), vy: random(-240, 90), gravity: 520, drag: 0.8,
+        x, y: y + random(-12, 12), vx: dir * random(-160, 240), vy: random(-240, 90), gravity: 520, drag: 0.8,
         life: random(0.4, 1.1), size: random(1.2, 2.8), endSize: 0.4, streak: '#ffcf75',
       }),
     );
   }
 
-  private updateBolts(dt: number, powers: Powers): void {
-    const newest = powers.bolts.at(-1);
-    if (!newest) return;
-    const { x: castX, y: castY } = newest;
-    const { endX } = POWERS;
-    this.boltAge += dt;
-    if (this.boltAge >= BOLT_REDRAW) {
-      this.boltAge = 0;
-      const { striking } = newest;
-      this.bolt = makeBolt(castX, castY, endX, castY, striking ? 0.11 : 0.05, striking ? 9 : 3, striking ? 2 : 1);
+  private updateBolt(bolt: Bolt, dt: number): void {
+    const { x: castX, y: castY, endX, striking } = bolt;
+    const shape = this.shapes.get(bolt) ?? { paths: [], age: BOLT_REDRAW };
+    this.shapes.set(bolt, shape);
+    shape.age += dt;
+    if (shape.age >= BOLT_REDRAW) {
+      shape.age = 0;
+      shape.paths = makeBolt(castX, castY, endX, castY, striking ? 0.11 : 0.05, striking ? 9 : 3, striking ? 2 : 1);
     }
     times(90 * dt, () => {
       const angle = random(0, TAU);
@@ -233,8 +255,7 @@ export class PowerEffects {
   }
 
   /** Particles spiral into the hand while a fist is held. */
-  private gather(charge: number, dt: number): void {
-    const { x: castX, y: castY } = this.hand;
+  private gather({ x: castX, y: castY }: { x: number; y: number }, charge: number, dt: number): void {
     times((60 + 120 * charge) * dt, () => this.orbiter(castX, castY, random(80, 90 + 110 * charge), 1));
     this.particles.pull(castX, castY, 230, 900 * charge, 14, dt);
   }
@@ -245,7 +266,7 @@ export class PowerEffects {
       // A violet wake shows the speed.
       times(260 * dt, () =>
         this.particles.add({
-          x: orb.x - random(20, 70), y: orb.y + random(-32, 32), vx: random(60, 420), vy: random(-40, 40), drag: 2,
+          x: orb.x - orb.dir * random(20, 70), y: orb.y + random(-32, 32), vx: orb.dir * random(60, 420), vy: random(-40, 40), drag: 2,
           life: random(0.25, 0.6), size: random(10, 30), endSize: 0, alpha: 0.6, sprites: VOID,
         }),
       );
@@ -303,7 +324,12 @@ export class PowerEffects {
   }
 
   /** Flickering tongues that stream behind the ball, growing as it leaves the hand. */
-  private drawFlames(ctx: CanvasRenderingContext2D, x: number, y: number, stretch: number): void {
+  private drawFlames(ctx: CanvasRenderingContext2D, ball: Fireball): void {
+    const stretch = Math.min(1, 0.15 + ball.ageMs / 330);
+    const [x, y] = [0, 0];
+    ctx.save();
+    ctx.translate(ball.x, ball.y);
+    ctx.scale(ball.dir, 1);
     const layers: Array<[number, number, string]> = [
       [1, 0.45, '#e8420c'],
       [0.72, 0.55, '#ff8a1c'],
@@ -325,14 +351,14 @@ export class PowerEffects {
       }
       ctx.fill();
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
-  private drawFireCore(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  private drawFireCore(ctx: CanvasRenderingContext2D, { x, y, dir }: Fireball): void {
     const pulse = 1 + Math.sin(this.time * 31) * 0.07;
     drawGlow(ctx, FLAME[2], x, y, 100 * pulse, 0.85);
     drawGlow(ctx, FLAME[1], x, y, 62 * pulse, 1);
-    drawGlow(ctx, FLAME[0], x + 5, y, 38 * pulse, 1);
+    drawGlow(ctx, FLAME[0], x + 5 * dir, y, 38 * pulse, 1);
   }
 
   private drawRings(ctx: CanvasRenderingContext2D): void {
@@ -352,34 +378,32 @@ export class PowerEffects {
     ctx.globalAlpha = 1;
   }
 
-  private drawBolts(ctx: CanvasRenderingContext2D, powers: Powers): void {
-    const { endX } = POWERS;
-    for (const bolt of powers.bolts) {
-      const { x: castX, y: castY } = bolt;
-      if (bolt.striking) {
-        const t = (bolt.ageMs - POWERS.lightning.warningMs) / POWERS.lightning.strikeMs;
-        const fade = Math.max(0, 1 - t * t);
-        drawBolt(ctx, this.bolt, 4.2 * (1 - t * 0.5), fade);
-        drawGlow(ctx, SPARK_BLUE[0], endX, castY, 95 * fade, fade);
-        drawGlow(ctx, SPARK_BLUE[0], castX, castY, 55 * fade, fade);
-      } else {
-        // The warning: a faint line showing where the bolt will land.
-        const t = bolt.ageMs / POWERS.lightning.warningMs;
-        drawBolt(ctx, this.bolt, 0.7, 0.2 + 0.35 * t);
-        drawGlow(ctx, SPARK_BLUE[0], castX, castY, 25 + 40 * t, 0.9);
-        ctx.strokeStyle = '#8fd0ff';
-        ctx.globalAlpha = 0.3 + 0.6 * t;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(endX, castY, 70 - 45 * t, 0, TAU);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      }
+  private drawBolt(ctx: CanvasRenderingContext2D, bolt: Bolt): void {
+    const { x: castX, y: castY, endX } = bolt;
+    const paths = this.shapes.get(bolt)?.paths;
+    if (!paths) return;
+    if (bolt.striking) {
+      const t = (bolt.ageMs - POWERS.lightning.warningMs) / POWERS.lightning.strikeMs;
+      const fade = Math.max(0, 1 - t * t);
+      drawBolt(ctx, paths, 4.2 * (1 - t * 0.5), fade);
+      drawGlow(ctx, SPARK_BLUE[0], endX, castY, 95 * fade, fade);
+      drawGlow(ctx, SPARK_BLUE[0], castX, castY, 55 * fade, fade);
+      return;
     }
+    // The warning: a faint line showing where the bolt will land.
+    const t = bolt.ageMs / POWERS.lightning.warningMs;
+    drawBolt(ctx, paths, 0.7, 0.2 + 0.35 * t);
+    drawGlow(ctx, SPARK_BLUE[0], castX, castY, 25 + 40 * t, 0.9);
+    ctx.strokeStyle = '#8fd0ff';
+    ctx.globalAlpha = 0.3 + 0.6 * t;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(endX, castY, 70 - 45 * t, 0, TAU);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
-  private drawCharge(ctx: CanvasRenderingContext2D, charge: number): void {
-    const { x, y } = this.hand;
+  private drawCharge(ctx: CanvasRenderingContext2D, { x, y }: { x: number; y: number }, charge: number): void {
     const ready = charge >= 1;
     const size = 6 + 20 * charge + (ready ? Math.sin(this.time * 14) * 2 : 0);
     this.drawOrb(ctx, x, y, size, 0.35 + 0.65 * charge);

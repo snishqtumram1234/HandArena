@@ -29,6 +29,8 @@ export const random = (min: number, max: number): number => min + Math.random() 
 export class ParticlePool {
   private readonly items: Particle[];
   private live = 0;
+  /** Share of new particles that are kept, 0 to 1. */
+  detail = 1;
 
   constructor(max: number) {
     this.items = Array.from({ length: max }, () => ({ ...DEFAULTS }));
@@ -39,8 +41,12 @@ export class ParticlePool {
   }
 
   add(options: Partial<Particle>): void {
-    if (this.live >= this.items.length) return;
+    if (this.live >= this.items.length || Math.random() >= this.detail) return;
     Object.assign(this.items[this.live++], DEFAULTS, options);
+  }
+
+  clear(): void {
+    this.live = 0;
   }
 
   /** Draws particles toward a point with a swirl, and swallows those that reach it. */

@@ -1,26 +1,74 @@
 import { GESTURE, MOVE } from '../config';
-import { FINGERS, WRIST, distance, palmCenter, palmSize } from './landmarks';
+import { FINGERS, WRIST, distance, palmSize } from './landmarks';
 import type { PowerAction } from '../game/intent';
 import type { Point } from './landmarks';
 
-export type Shape = 'fist' | 'point' | 'two' | 'open' | 'other';
+export type Shape = 'fist' | 'point' | 'two' | 'three' | 'open' | 'other';
 
-/** Index, middle, ring, pinky. */
-export function extendedFingers(points: Point[]): boolean[] {
+/** A finger counts as raised above `up`, and as folded again below `down`. */
+export interface FingerLimits {
+  up: number;
+  down: number;
+}
+
+/** How far each finger reaches past its middle joint, in palm sizes: index, middle, ring, pinky. */
+export function reaches(points: Point[]): number[] {
   const wrist = points[WRIST];
-  const margin = GESTURE.extendedMargin * palmSize(points);
-  return FINGERS.map(([pip, tip]) => distance(points[tip], wrist) - distance(points[pip], wrist) > margin);
+  const palm = palmSize(points);
+  return FINGERS.map(([pip, tip]) => (distance(points[tip], wrist) - distance(points[pip], wrist)) / palm);
 }
 
-export function classifyShape(points: Point[]): Shape {
-  const [index, middle, ring, pinky] = extendedFingers(points);
-  if (index && middle && ring && pinky) return 'open';
-  if (!index && !middle && !ring && !pinky) return 'fist';
-  if (index && !ring && !pinky) return middle ? 'two' : 'point';
-  return 'other';
+/** Picks the closest gesture. Index and middle decide, because ring and pinky are hard to control. */
+export function shapeOf([index, middle, ring, pinky]: boolean[]): Shape {
+  if (index && middle && ring) return pinky ? 'open' : 'three';
+  if (index) return middle ? 'two' : 'point';
+  return middle ? 'other' : 'fist';
 }
 
-/** Reports a shape only after it has been seen without a break for `stableMs`. */
+/** The power hand has no three-finger gesture, so that is an open palm with a lazy pinky. */
+export const powerShape = (shape: Shape): Shape => (shape === 'three' ? 'open' : shape);
+
+/** Follows one hand's fingers over time: which are up, and whether the gesture is still changing. */
+export class FingerReader {
+  up = [false, false, false, false];
+  moving = false;
+  private last: { reach: number[]; at: number } | null = null;
+
+  constructor(private readonly limits: FingerLimits[]) {}
+
+  /** Pass null when the hand is lost. */
+  update(points: Point[] | null, now: number): void {
+    if (!points) {
+      this.last = null;
+      this.moving = false;
+      return;
+    }
+    this.read(reaches(points), now);
+  }
+
+  read(reach: number[], now: number): void {
+    const { last } = this;
+    const longest = Math.max(...reach);
+    this.up = reach.map((r, i) => {
+      const was = last !== null && this.up[i];
+      const share = GESTURE.raisedShare[i] * (was ? GESTURE.keepRaised : 1);
+      return r > (was ? this.limits[i].down : this.limits[i].up) && r >= share * longest;
+    });
+    const seconds = last ? (now - last.at) / 1000 : 0;
+    // A raised finger that still stretches, or a folded one that still curls, changes nothing.
+    this.moving = seconds > 0 && reach.some((r, i) => {
+      const speed = (r - last!.reach[i]) / seconds;
+      return (this.up[i] ? -speed : speed) > GESTURE.movingSpeed;
+    });
+    this.last = { reach, at: now };
+  }
+
+  get shape(): Shape {
+    return shapeOf(this.up);
+  }
+}
+
+/** Reports a shape only after it has been seen without a break for its `stableMs`. */
 export class StableShape {
   current: Shape | null = null;
   /** When the current shape was first seen. */
@@ -29,12 +77,20 @@ export class StableShape {
   private candidateSince = 0;
 
   /** Returns true when the stable shape changes. */
-  update(raw: Shape, now: number): boolean {
+  update(raw: Shape, now: number, moving = false): boolean {
+    // An unclear hand is not a new gesture, so the last one goes on.
+    if (raw === 'other') {
+      this.candidate = null;
+      return false;
+    }
     if (raw !== this.candidate) {
       this.candidate = raw;
       this.candidateSince = now;
     }
-    if (raw === this.current || now - this.candidateSince < GESTURE.stableMs) return false;
+    // A hand that opens or closes passes through one, two and three fingers, so wait until it stops.
+    const passing = moving && (raw === 'point' || raw === 'two' || raw === 'three');
+    const needed = passing ? GESTURE.movingStableMs : GESTURE.stableMs[raw];
+    if (raw === this.current || now - this.candidateSince < needed) return false;
     this.current = raw;
     this.since = this.candidateSince;
     return true;
@@ -46,52 +102,67 @@ export class StableShape {
   }
 }
 
-/** Turns power hand shapes into actions that fire once, when a gesture begins. */
+/**
+ * Turns power hand shapes into actions. A held index finger keeps striking here.
+ * Fire and lightning also depend on energy, so `HeldCast` repeats those.
+ */
 export class PowerHand {
   readonly shape = new StableShape();
   /** 0 to 1 while a fist is held. */
   charge = 0;
-  /** Set while a fist is held, and while it is still opening. */
   private fistSince: number | null = null;
-  private fistEndedAt = 0;
+  /** After a black hole, an open palm does nothing until this time. */
   private ignoreOpenUntil = -Infinity;
+  private struckAt = 0;
+  /** The shape when the hand was lost, so coming back does not cast again. */
+  private lost: { shape: Shape; at: number } | null = null;
 
-  /** Pass null when the hand is lost. */
-  update(raw: Shape | null, now: number): PowerAction | null {
+  /** Pass null when the hand is lost, and `moving` while the fingers are changing. */
+  update(raw: Shape | null, now: number, moving = false): PowerAction | null {
     if (raw === null) {
+      if (this.shape.current) this.lost = { shape: this.shape.current, at: now };
       this.shape.reset();
       this.clearFist();
       return null;
     }
-    const changed = this.shape.update(raw, now);
+    const changed = this.shape.update(raw, now, moving);
     const shape = this.shape.current;
 
-    if (shape === 'fist') {
-      if (changed) this.fistSince = this.shape.since;
+    if (!changed) {
       // Stop charging as soon as the fingers leave the fist, before the new shape is confirmed.
       if (raw === 'fist' && this.fistSince !== null) this.charge = Math.min(1, (now - this.fistSince) / GESTURE.chargeMs);
-      return null;
+      // Repeat only while the finger is still up.
+      if (shape !== 'point' || raw !== 'point' || now - this.struckAt < GESTURE.strikeRepeatMs) return null;
+      return this.strike(now);
     }
 
-    if (this.fistSince !== null) {
-      if (changed && shape === 'other') this.fistEndedAt = now;
-      if (shape === 'open') {
+    const cameBack = this.lost !== null && this.lost.shape === shape && now - this.lost.at < GESTURE.sameCastMs;
+    this.lost = null;
+    switch (shape) {
+      case 'fist':
+        this.fistSince ??= this.shape.since;
+        return null;
+      case 'open': {
         const charged = this.charge >= 1;
         this.clearFist();
-        this.ignoreOpenUntil = now + GESTURE.fistReleaseIgnoreMs;
-        return charged ? 'blackhole' : null;
+        if (charged) {
+          this.ignoreOpenUntil = now + GESTURE.fistReleaseIgnoreMs;
+          return 'blackhole';
+        }
+        return cameBack || now < this.ignoreOpenUntil ? null : 'fire';
       }
-      // A half-open hand may still be on its way to an open palm.
-      if (shape === 'other' && now - this.fistEndedAt < GESTURE.fistReleaseIgnoreMs) return null;
-      this.clearFist();
-      this.ignoreOpenUntil = now + GESTURE.fistReleaseIgnoreMs;
+      case 'two':
+        this.clearFist();
+        return cameBack ? null : 'lightning';
+      default:
+        this.clearFist();
+        return this.strike(now);
     }
+  }
 
-    if (!changed) return null;
-    if (shape === 'point') return 'strike';
-    if (shape === 'two') return 'lightning';
-    if (shape === 'open' && now >= this.ignoreOpenUntil) return 'fire';
-    return null;
+  private strike(now: number): PowerAction {
+    this.struckAt = now;
+    return 'strike';
   }
 
   private clearFist(): void {
@@ -108,85 +179,55 @@ export interface MoveState {
   jump: boolean;
 }
 
-/** Turns the move hand's position and shape into walk, jump and block. */
+/**
+ * Turns the move hand's fingers into movement: index walks right, index and middle
+ * walk left, three fingers jump, a fist blocks and an open palm stands still. Each
+ * goes on until another gesture is shown.
+ * Where the hand is does not matter.
+ */
 export class MoveHand {
+  private readonly fingers: FingerReader;
   readonly shape = new StableShape();
-  neutral: Point | null = null;
-  /** Frame width in landmark units (frame heights). */
-  frameWidth = 4 / 3;
-  /** Smoothed palm centre and size. */
-  position: Point | null = null;
-  palm = 0;
-  private walk: -1 | 0 | 1 = 0;
-  private lastUpdate = 0;
-  /** Where the hand settled, and since when. */
-  private rest: { x: number; y: number; since: number } | null = null;
-  private jumpReadyAt = -Infinity;
-  private history: Array<{ y: number; at: number }> = [];
+  /** The last walk, so a jump can carry it on. */
+  private walked: { dir: -1 | 0 | 1; at: number } = { dir: 0, at: -Infinity };
+  private jumpedAt = -Infinity;
+  private jumpDir: -1 | 0 | 1 = 0;
+  private lostJumpAt = -Infinity;
 
-  setNeutral(): boolean {
-    if (!this.position) return false;
-    const room = Math.min(MOVE.edgeRoom * this.palm, MOVE.maxEdgeShare * this.frameWidth);
-    const x = Math.min(Math.max(this.position.x, room), this.frameWidth - room);
-    this.neutral = { x, y: this.position.y };
-    this.walk = 0;
-    return true;
+  constructor(limits: FingerLimits[]) {
+    this.fingers = new FingerReader(limits);
   }
 
   /** Pass null when the hand is lost. */
   update(points: Point[] | null, now: number): MoveState {
+    this.fingers.update(points, now);
     if (!points) {
+      if (this.shape.current === 'three') this.lostJumpAt = now;
       this.shape.reset();
-      this.position = null;
-      this.rest = null;
-      this.history = [];
-      this.walk = 0;
       return { walk: 0, block: false, jump: false };
     }
-
-    const center = palmCenter(points);
-    const size = palmSize(points);
-    if (!this.position) {
-      if (now - this.lastUpdate > MOVE.forgetNeutralMs) this.neutral = null;
-      this.position = center;
-      this.palm = size;
-    } else {
-      const k = 1 - Math.exp(-(now - this.lastUpdate) / MOVE.smoothingMs);
-      this.position = {
-        x: this.position.x + (center.x - this.position.x) * k,
-        y: this.position.y + (center.y - this.position.y) * k,
-      };
-      this.palm += (size - this.palm) * k;
+    const changed = this.shape.update(this.fingers.shape, now, this.fingers.moving);
+    switch (this.shape.current) {
+      case 'point':
+        return this.walk(1, now);
+      case 'two':
+        return this.walk(-1, now);
+      case 'fist':
+        return { walk: 0, block: true, jump: false };
+      case 'three': {
+        const fresh = changed && now - this.lostJumpAt > MOVE.sameJumpMs;
+        if (fresh) this.jumpDir = now - this.walked.at <= MOVE.runUpMs ? this.walked.dir : 0;
+        const jump = fresh || now - this.jumpedAt >= MOVE.jumpRepeatMs;
+        if (jump) this.jumpedAt = now;
+        return { walk: this.jumpDir, block: false, jump };
+      }
+      default:
+        return { walk: 0, block: false, jump: false };
     }
-    this.lastUpdate = now;
-    this.shape.update(classifyShape(points), now);
-
-    if (!this.neutral && this.resting(now)) this.setNeutral();
-    if (this.neutral) {
-      const offset = (this.position.x - this.neutral.x) / this.palm;
-      const side = offset < 0 ? -1 : 1;
-      const limit = this.walk === side ? MOVE.walkStop : MOVE.walkStart;
-      this.walk = Math.abs(offset) > limit ? side : 0;
-    }
-
-    return { walk: this.walk, block: this.shape.current === 'fist', jump: this.detectJump(center.y, now) };
   }
 
-  private resting(now: number): boolean {
-    const { x, y } = this.position!;
-    if (!this.rest || Math.hypot(x - this.rest.x, y - this.rest.y) > MOVE.restRange * this.palm) {
-      this.rest = { x, y, since: now };
-    }
-    return now - this.rest.since >= MOVE.restMs;
-  }
-
-  private detectJump(y: number, now: number): boolean {
-    this.history = this.history.filter((h) => now - h.at <= MOVE.jumpWindowMs);
-    const lowest = this.history.reduce((max, h) => Math.max(max, h.y), y);
-    this.history.push({ y, at: now });
-    if (now < this.jumpReadyAt || (lowest - y) / this.palm < MOVE.jumpRise) return false;
-    this.jumpReadyAt = now + MOVE.jumpCooldownMs;
-    this.history = [];
-    return true;
+  private walk(dir: -1 | 1, now: number): MoveState {
+    this.walked = { dir, at: now };
+    return { walk: dir, block: false, jump: false };
   }
 }

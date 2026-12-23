@@ -1,4 +1,3 @@
-import { MOVE } from '../config';
 import { BONES, palmCenter, palmSize } from '../input/landmarks';
 import type { Point } from '../input/landmarks';
 import type { AuraElement, HandAura } from './handAura';
@@ -19,7 +18,6 @@ export function drawPreview(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   hands: HandView[],
-  neutral: { point: Point; palm: number } | null,
   aura: HandAura,
   dt: number,
 ): void {
@@ -36,26 +34,7 @@ export function drawPreview(
   ctx.drawImage(video, 0, 0);
   ctx.restore();
 
-  if (neutral) drawNeutral(ctx, neutral.point, neutral.palm, scale);
   for (const hand of hands) drawHand(ctx, hand, scale, aura, dt);
-}
-
-/** Dashed lines show where walking starts. */
-function drawNeutral(ctx: CanvasRenderingContext2D, point: Point, palm: number, scale: number): void {
-  const reach = MOVE.walkStart * palm * scale;
-  const x = point.x * scale;
-  const y = point.y * scale;
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath();
-  for (const side of [-1, 1]) {
-    ctx.moveTo(x + side * reach, y - 60);
-    ctx.lineTo(x + side * reach, y + 60);
-  }
-  ctx.stroke();
-  ctx.restore();
 }
 
 function drawHand(ctx: CanvasRenderingContext2D, hand: HandView, scale: number, aura: HandAura, dt: number): void {

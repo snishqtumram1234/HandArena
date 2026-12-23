@@ -37,6 +37,10 @@ const STEP = 36;
 /** The pose to move toward right now. `walked` is the signed distance walked forward. */
 export function targetPose(f: Fighter, time: number, walked: number): Pose {
   const pose = { ...STANCE };
+  if (f.state === 'down') return fallenPose(pose, f.grounded);
+  if (f.held) return heldPose(pose, time);
+  if (f.stunMs > 0) return hitPose(pose, f.grounded);
+  if (f.state === 'won' && f.grounded) return winPose(pose, time);
   const forward = (f.vx * f.facing) / FIGHTER.walkSpeed;
 
   if (!f.grounded) jumpPose(pose, f.vy);
@@ -179,8 +183,47 @@ function strikePose(pose: Pose, ageMs: number, kick: boolean, grounded: boolean)
   }
 }
 
+function hitPose(pose: Pose, grounded: boolean): Pose {
+  Object.assign(pose, {
+    hipX: -12, hipY: 82, lean: -0.42, nod: -0.4,
+    frontHandX: 34, frontHandY: 118, backHandX: -44, backHandY: 136,
+    frontFootX: 26, backFootX: -36,
+  });
+  if (!grounded) Object.assign(pose, { frontFootY: 26, backFootY: 12, toes: 0.6 });
+  return pose;
+}
+
+/** Limbs stretched and shaking inside a black hole. */
+function heldPose(pose: Pose, time: number): Pose {
+  const shake = (offset: number) => Math.sin(time * 31 + offset) * 5;
+  return Object.assign(pose, {
+    hipX: shake(0) * 0.4, hipY: 88, lean: -0.3 + shake(1) * 0.012, nod: -0.5,
+    frontHandX: 58 + shake(2), frontHandY: 176 + shake(3), backHandX: -66 + shake(4), backHandY: 168 + shake(5),
+    frontFootX: 34 + shake(6), frontFootY: 6, backFootX: -40 + shake(7), backFootY: 14, toes: 0.8,
+  });
+}
+
+/** Knocked onto the back, with the head away from the attacker. */
+function fallenPose(pose: Pose, grounded: boolean): Pose {
+  return Object.assign(pose, grounded
+    ? { hipX: 0, hipY: 13, lean: -1.52, nod: -0.75, frontHandX: -34, frontHandY: 7, backHandX: -92, backHandY: 7, frontFootX: 84, frontFootY: 0, backFootX: 70, backFootY: 2, toes: 0 }
+    : { hipX: 0, hipY: 62, lean: -1.15, nod: -0.4, frontHandX: 20, frontHandY: 112, backHandX: -30, backHandY: 124, frontFootX: 74, frontFootY: 58, backFootX: 62, backFootY: 34, toes: 0.4 });
+}
+
+function winPose(pose: Pose, time: number): Pose {
+  const breath = Math.sin(time * 3) * 2;
+  return Object.assign(pose, {
+    hipX: 0, hipY: 92 + breath * 0.5, lean: -0.05, nod: -0.12,
+    frontHandX: 16, frontHandY: 222 + breath, backHandX: -30, backHandY: 104,
+    frontFootX: 18, backFootX: -20,
+  });
+}
+
 /** How quickly the body follows its target pose. Fast moves need a fast blend. */
 export function blendRate(f: Fighter): number {
+  if (f.state === 'down') return 13;
+  if (f.stunMs > 0 || f.held) return 34;
+  if (f.state === 'won') return 9;
   if (f.act) return f.act.kind === 'strike' ? 48 : 30;
   if (!f.grounded) return 18;
   return Math.abs(f.vx) > 40 || f.blocking ? 28 : 15;

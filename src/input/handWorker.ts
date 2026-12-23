@@ -1,6 +1,7 @@
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { CAMERA, TRACKER } from '../config';
 import type { Detection } from './handIdentity';
+import { fetchTrusted } from './trustedFiles';
 
 export type WorkerRequest = { frame: ImageBitmap; at: number };
 export type WorkerReply =
@@ -15,18 +16,17 @@ const scope = self as unknown as {
   postMessage(reply: WorkerReply): void;
 };
 
-// The page's Content-Security-Policy does not cover workers, so block other sites here too.
+// A page's Content-Security-Policy may not cover its workers. This worker sees the
+// camera, so it can load its own three files and has no other way to reach a network.
 const realFetch = self.fetch.bind(self);
-scope.fetch = (input, init) => {
-  const url = new URL(input instanceof Request ? input.url : String(input), self.location.href);
-  if (url.origin !== self.location.origin) return Promise.reject(new TypeError(`Blocked request to ${url.origin}`));
-  return realFetch(input, init);
-};
+scope.fetch = (input) => fetchTrusted(input instanceof Request ? input.url : String(input), self.location.href, realFetch);
+for (const name of ['XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'WebTransport', 'EventSource', 'BroadcastChannel', 'Worker', 'indexedDB', 'caches']) {
+  Object.defineProperty(self, name, { value: undefined, writable: false, configurable: false });
+}
 
 // MediaPipe calls this hook to load its classic loader script, as importScripts is missing in module workers.
 scope.import = async (url) => {
   const response = await scope.fetch(url);
-  if (!response.ok) throw new Error(`Could not load ${url}`);
   (0, eval)(await response.text());
 };
 
@@ -67,13 +67,13 @@ function fail(error: unknown): void {
 }
 
 async function start(): Promise<void> {
-  let delegate: 'GPU' | 'CPU' = 'GPU';
+  let delegate = TRACKER.delegate;
   let landmarker: HandLandmarker;
   try {
     landmarker = await load(delegate);
   } catch (error) {
-    console.warn('GPU hand tracking is unavailable, using CPU.', error);
-    delegate = 'CPU';
+    console.warn(`${delegate} hand tracking is unavailable, trying the other one.`, error);
+    delegate = delegate === 'GPU' ? 'CPU' : 'GPU';
     landmarker = await load(delegate);
   }
   scope.onmessage = (event) => {

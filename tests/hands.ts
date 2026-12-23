@@ -16,3 +16,4 @@ export const OPEN = [true, true, true, true];
 export const FIST = [false, false, false, false];
 export const POINT = [true, false, false, false];
 export const TWO = [true, true, false, false];
+export const THREE = [true, true, true, false];

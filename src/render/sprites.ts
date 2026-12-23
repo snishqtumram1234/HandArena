@@ -42,6 +42,8 @@ export const SPARK_BLUE = [glow('#ffffff', '#7cc8ffaa'), glow('#a8dcff', '#2f8df
 
 export const DUST = [glow('#ffb98a80', '#c9785a50')];
 
+export const PETAL = [glow('#ffe3ef', '#e79ac0aa')];
+
 export const LIGHT = {
   fire: glow('#ffb45a', '#ff6a1466'),
   lightning: glow('#bfe4ff', '#2f8dff66'),

@@ -41,14 +41,15 @@ Default is left hand = move, right hand = power. Provide a swap option for left-
 
 ### Move hand
 
-Position is measured from a neutral point saved during calibration.
+Only the fingers count. Where the hand is does not matter.
 
 | Gesture | Action |
 |---|---|
-| Hand left / right of neutral | Walk left / right |
-| Hand raised quickly | Jump |
+| Index finger only | Walk right |
+| Index + middle finger | Walk left |
+| Index + middle + ring finger | Jump, keeping the walking direction |
 | Fist | Block |
-| Near neutral, or hand not visible | Stand still |
+| Open palm, or hand not visible | Stand still |
 
 ### Power hand
 
@@ -59,19 +60,20 @@ Position is measured from a neutral point saved during calibration.
 | Index + middle finger | Lightning | 30 | 14 | Near-instant bolt after a 250 ms visible warning |
 | Hold fist 700 ms, then open | Black hole | 60 | 25 | Fast orb that attaches to the opponent, pulls them in, then bursts |
 
-- Actions fire when a gesture **begins**, not on every frame. The player must change gesture to cast again.
+- Actions fire when a gesture **begins** and repeat until another gesture is shown: Strike every 360 ms, Fire 750 ms and Lightning 1000 ms while there is energy. A black hole happens once per charge. The move hand works the same way, and three fingers keep jumping. An unclear hand is not another gesture.
 - Opening the hand after a charged fist releases the black hole and must **not** also cast fire. Ignore open palm for 400 ms after release.
-- Opening a fist before it is charged cancels it with no cost, with the same 400 ms ignore window.
+- Opening a fist before it is charged casts fire. So does opening a charged fist without enough energy for a black hole.
+- Missing energy or a stun only delays the next Fire or Lightning. A bolt cancelled by a hit gives its energy back.
+- Ring and pinky fingers that lift a little must not change the gesture. On the power hand, three fingers count as an open palm.
 
 ## Gesture detection rules
 
 - Use landmark geometry: a finger is extended when its tip is clearly farther from the wrist than its middle (PIP) joint. Do not depend on the thumb.
 - Normalize distances by palm size so it works near or far from the camera.
-- A gesture must be stable for about 80 ms before it counts.
-- Smooth the move hand position and use a dead zone around neutral.
+- A gesture must be stable for about 30 ms (fist, open palm) or 55 ms (one to three fingers) before it counts. One to three fingers also wait until the fingers stop moving.
 - Mirror the preview like a mirror. Confirm left/right during calibration, because handedness labels can come out flipped depending on mirroring.
 - If hands cross or labels flicker, keep each hand's identity by its last known position.
-- If a hand is lost for under 200 ms, keep its last state. After that, return it to neutral.
+- If a hand is lost for under 200 ms, keep its last state. After that, the fighter stands still.
 - If both hands are lost for 2 seconds, pause and show "Show your hands".
 
 ## Fight rules
@@ -90,8 +92,9 @@ Position is measured from a neutral point saved during calibration.
 
 ## Look and feel
 
-- Black silhouette fighters with glowing eyes, lit at the edges by whichever power is active.
-- Layered sunset or moonlit backgrounds with slow parallax and drifting embers.
+- Dark, realistically shaped and shaded fighters (cloth, leather, metal) with glowing eyes, lit by the arena and by whichever power is active.
+- The game fills the window, with a full screen button. Three detailed arenas to choose from at the bottom: a colosseum at sunset, a moonlit temple and a volcano forge. Each has slow parallax and drifting embers, petals or ash.
+- Paint scenery once and draw fighters on small processor-drawn canvases, so drawing does not slow down hand tracking.
 - Fire is orange, lightning is electric blue, black hole is violet with a bright ring.
 - Fighters are jointed skeletons animated in code, with idle, walk, jump, strike, cast, block, hit, fall and win poses. Blend between poses; never snap.
 - Big hits get a brief freeze, screen shake, particles and a sound.
@@ -101,8 +104,8 @@ Position is measured from a neutral point saved during calibration.
 ## Anyone can play
 
 1. **Start screen:** explain why the camera is needed, then request it on a button click.
-2. **Calibration:** show both hands, confirm left/right, save the neutral position.
-3. **Tutorial:** try each action once against a dummy, with a clear success signal. Skippable.
+2. **Calibration:** show both hands, confirm left/right. The hand check asks for every gesture twice: the first round fits each finger's limits to the player, the second scores them. New limits are kept only when they score better. Save only these numbers, on the device.
+3. **Training:** try each action against a dummy, with a picture of the gesture and a clear success signal. Skippable. It ends with a gentle one-round sample match with live tips.
 4. **Fight.**
 
 - Keyboard fallback is always available: A/D move, W jump, S block, J strike, K fire, L lightning, hold and release I for black hole. It is also how to test without a camera.

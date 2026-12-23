@@ -3,35 +3,75 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- Only this site may be contacted: webcam data and library metrics cannot leave the device. -->
-    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:; form-action 'none'" />
+    <!-- Only this site's own files may run or be contacted, so webcam data cannot leave the device. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'" />
+    <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="data:," />
     <title>Elemental Shadow Arena</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <main>
-      <div class="stage">
-        <canvas id="arena" width="1280" height="720"></canvas>
-        <section class="camera" aria-label="Webcam preview">
-          <canvas id="preview" width="640" height="480"></canvas>
-          <div id="overlay">
-            <p id="message">Use your hands: the video stays on this device and is never recorded.</p>
-            <button id="start">Start camera</button>
-          </div>
-          <p id="hint" hidden>Show your hands</p>
-        </section>
-        <p class="keys"><kbd>A</kbd><kbd>D</kbd> Move <kbd>W</kbd> Jump <kbd>S</kbd> Block <kbd>J</kbd> Strike <kbd>K</kbd> Fire <kbd>L</kbd> Lightning <kbd>I</kbd> hold and release: Black hole</p>
-      </div>
-      <footer>
+    <main id="stage">
+      <canvas id="arena" width="1280" height="720"></canvas>
+      <section class="camera" aria-label="Webcam preview">
+        <canvas id="preview" width="640" height="480"></canvas>
+        <div id="overlay">
+          <p id="message">Play with your hands. Video never leaves this device.</p>
+          <button id="start">Start camera</button>
+        </div>
+        <p id="hint" hidden>Show your hands</p>
+      </section>
+      <section id="menu" aria-labelledby="menu-title">
+        <h1 id="menu-title">Choose your opponent</h1>
+        <p id="menu-note"></p>
+        <div class="levels">
+          <button data-level="easy">1 Easy</button>
+          <button data-level="normal">2 Normal</button>
+          <button data-level="hard">3 Hard</button>
+        </div>
+        <div class="levels extra">
+          <button id="train">Training (T)</button>
+          <button id="check-start" hidden>Hand check (H)</button>
+        </div>
+      </section>
+      <section id="check" aria-label="Hand check" hidden></section>
+      <section id="training" aria-label="Training" hidden>
+        <div id="lesson-picture" class="gesture"></div>
+        <div>
+          <p id="lesson-step"></p>
+          <h2 id="lesson-title" aria-live="polite"></h2>
+          <p id="lesson-how"></p>
+          <progress id="lesson-progress" max="1" value="0" aria-label="Lesson progress"></progress>
+          <button id="skip">Skip (N)</button>
+        </div>
+      </section>
+      <section id="help" aria-label="Controls" hidden>
+        <h2>Controls</h2>
+        <table>
+          <tr><th>Left hand</th><th>Key</th><th>Right hand</th><th>Key</th></tr>
+          <tr><td><b>Index</b> walk right</td><td><kbd>D</kbd></td><td><b>Index</b> Strike</td><td><kbd>J</kbd></td></tr>
+          <tr><td><b>Index + middle</b> walk left</td><td><kbd>A</kbd></td><td><b>Open palm</b> Fire</td><td><kbd>K</kbd></td></tr>
+          <tr><td><b>Three fingers</b> jump</td><td><kbd>W</kbd></td><td><b>Two fingers</b> Lightning</td><td><kbd>L</kbd></td></tr>
+          <tr><td><b>Fist</b> block</td><td><kbd>S</kbd></td><td><b>Hold a fist, then open</b> Black hole</td><td>hold <kbd>I</kbd></td></tr>
+          <tr><td><b>Open palm</b> stand still</td><td></td><td></td><td></td></tr>
+        </table>
+      </section>
+      <div id="arenas" role="group" aria-label="Choose the arena"></div>
+      <div class="status">
         <p>Power hand <span id="power-side"></span>: <b id="power-name">-</b> <span id="power-fingers"></span></p>
         <p>Last actions: <span id="log">none</span></p>
         <p id="stats"></p>
-        <div class="buttons">
-          <button id="neutral">Set neutral (N)</button>
-          <button id="swap">Swap hands (X)</button>
-        </div>
-      </footer>
+        <p id="light" hidden>Your camera is slow, usually because the room is dim. Add light for faster detection.</p>
+      </div>
+      <div class="tools">
+        <button id="leave" hidden>Menu (M)</button>
+        <button id="next-arena">Arena (B)</button>
+        <button id="controls">Controls (C)</button>
+        <button id="camera-off" hidden>Camera off (V)</button>
+        <button id="swap">Swap hands (X)</button>
+        <button id="fullscreen">Full screen (F)</button>
+      </div>
+      <p id="paused" hidden>Paused. Show your hands to continue.</p>
       <video id="video" playsinline muted></video>
     </main>
     <script type="module" src="/src/main.ts"></script>

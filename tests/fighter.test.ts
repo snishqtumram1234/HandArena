@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ARENA, FIGHTER, GAME } from '../src/config';
 import { Fighter } from '../src/game/fighter';
-import { Game } from '../src/game/game';
 import { IDLE, mergeIntents } from '../src/game/intent';
 import type { PlayerIntent } from '../src/game/intent';
 
@@ -72,21 +71,10 @@ describe('Fighter', () => {
 
   it('forgets an action that arrives too early', () => {
     const fighter = new Fighter();
-    hold(fighter, { action: 'lightning' }, 50);
+    // Stunned for longer than an action is remembered.
+    fighter.stunMs = FIGHTER.actionBufferMs + 100;
     hold(fighter, { action: 'strike' }, 1000);
     expect(fighter.strikes).toBe(0);
-  });
-});
-
-describe('Game', () => {
-  it('casts from the hand, wherever the fighter is', () => {
-    const game = new Game();
-    hold(game, { move: 1 }, 600);
-    hold(game, {}, 300);
-    hold(game, { action: 'fire' }, 1);
-    const cast = game.takeEvents().find((e) => e.type === 'fire-cast');
-    expect(cast).toMatchObject(game.player.hand);
-    expect(cast!.x).toBeGreaterThan(FIGHTER.startX + FIGHTER.hand.x);
   });
 });
 

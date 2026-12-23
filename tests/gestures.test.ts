@@ -1,22 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { GESTURE, MOVE } from '../src/config';
-import { MoveHand, PowerHand, classifyShape } from '../src/input/gestures';
+import { FingerReader, MoveHand, PowerHand, powerShape } from '../src/input/gestures';
+import { DEFAULT_LIMITS } from '../src/input/handCheck';
 import type { Shape } from '../src/input/gestures';
 import { type PowerAction } from '../src/game/intent';
-import { FIST, OPEN, POINT, TWO, hand } from './hands';
+import { FIST, OPEN, POINT, THREE, TWO, hand } from './hands';
 
 const STEP = 20;
 
-describe('classifyShape', () => {
+describe('FingerReader', () => {
   it('names each shape at any distance and tilt', () => {
     for (const size of [0.05, 0.15, 0.4]) {
       for (const angle of [-0.8, 0, 0.8]) {
-        const shape = (up: boolean[]) => classifyShape(hand(up, 0.5, 0.6, size, angle));
+        const shape = (up: boolean[]) => {
+          const fingers = new FingerReader(DEFAULT_LIMITS);
+          fingers.update(hand(up, 0.5, 0.6, size, angle), 0);
+          return fingers.shape;
+        };
         expect(shape(OPEN)).toBe('open');
         expect(shape(FIST)).toBe('fist');
         expect(shape(POINT)).toBe('point');
         expect(shape(TWO)).toBe('two');
-        expect(shape([true, true, true, false])).toBe('other');
+        expect(shape(THREE)).toBe('three');
+        expect(shape([false, true, true, false])).toBe('other');
       }
     }
   });
@@ -36,17 +42,71 @@ function play(...steps: Array<[Shape | null, number]>): PowerAction[] {
   return fired;
 }
 
+describe('lazy ring and pinky', () => {
+  const read = (reach: number[]) => {
+    const fingers = new FingerReader(DEFAULT_LIMITS);
+    fingers.read(reach, 0);
+    return fingers.shape;
+  };
+
+  it('ignores ring and pinky fingers that lift a little', () => {
+    for (const ring of [-0.3, 0.1, 0.28]) {
+      for (const pinky of [-0.3, 0.1, 0.24]) {
+        expect(read([0.5, -0.3, ring, pinky])).toBe('point');
+        expect(read([0.5, 0.55, ring, pinky])).toBe('two');
+      }
+    }
+    expect(read([0.5, 0.55, 0.5, 0.24])).toBe('three');
+  });
+
+  it('still sees an open palm with a short pinky', () => {
+    expect(read([0.5, 0.55, 0.5, 0.33])).toBe('open');
+    expect(powerShape(read([0.5, 0.55, 0.5, 0.1]))).toBe('open');
+  });
+});
+
 describe('PowerHand', () => {
-  it('fires once per gesture, however long it is held', () => {
-    expect(play(['point', 1000], ['two', 1000], ['open', 1000])).toEqual(['strike', 'lightning', 'fire']);
+  it('fires once for a short gesture', () => {
+    expect(play(['point', 300], ['two', 300], ['open', 300])).toEqual(['strike', 'lightning', 'fire']);
+  });
+
+  it('keeps striking until another gesture is shown', () => {
+    expect(play(['point', GESTURE.strikeRepeatMs * 3 + 100])).toEqual(Array(4).fill('strike'));
+    // An unclear hand in between is not another gesture.
+    expect(play(['point', 300], ['other', 200], ['point', 300])).toEqual(['strike', 'strike']);
+    expect(play(['point', 300], ['fist', 1000])).toEqual(['strike']);
+  });
+
+  it('does not cast again when the hand is lost for a moment', () => {
+    expect(play(['open', 300], [null, 60], ['open', 500])).toEqual(['fire']);
+    expect(play(['open', 300], [null, 60], ['two', 500])).toEqual(['fire', 'lightning']);
+  });
+
+  it('casts again when the player takes the hand away and shows the gesture again', () => {
+    expect(play(['two', 300], [null, 300], ['two', 500])).toEqual(['lightning', 'lightning']);
+  });
+
+  it('waits for moving fingers before one or two fingers count', () => {
+    const passing = new PowerHand();
+    expect([0, 33, 66, 99].map((t) => passing.update('two', t, true))).toEqual([null, null, null, null]);
+    expect(passing.update('two', 132, false)).toBe('lightning');
+  });
+
+  it('answers within two camera frames', () => {
+    const power = new PowerHand();
+    expect([0, 33].map((t) => power.update('open', t))).toEqual([null, 'fire']);
+  });
+
+  it('casts fire when a quick fist opens', () => {
+    expect(play(['open', 200], ['fist', 180], ['open', 200], ['fist', 180], ['open', 200])).toEqual(['fire', 'fire', 'fire']);
   });
 
   it('ignores shapes shorter than the stable time', () => {
-    expect(play(['point', 1000], ['open', GESTURE.stableMs - STEP], ['point', 500])).toEqual(['strike']);
+    expect(play(['open', 300], ['point', GESTURE.stableMs.point - 5], ['open', 200])).toEqual(['fire']);
   });
 
-  it('fires again after the hand relaxes', () => {
-    expect(play(['open', 300], ['other', 200], ['open', 300])).toEqual(['fire', 'fire']);
+  it('fires again after a fist', () => {
+    expect(play(['open', 300], ['fist', 200], ['open', 300])).toEqual(['fire', 'fire']);
   });
 
   it('releases a black hole from a charged fist without also casting fire', () => {
@@ -57,14 +117,14 @@ describe('PowerHand', () => {
     expect(play(['fist', 1000], ['other', 150], ['open', 2000])).toEqual(['blackhole']);
   });
 
-  it('cancels an uncharged fist without casting fire', () => {
-    expect(play(['fist', 400], ['open', 2000])).toEqual([]);
-    expect(play(['fist', GESTURE.chargeMs - STEP], ['open', 2000])).toEqual([]);
+  it('casts fire from an uncharged fist, so opening the hand always does something', () => {
+    expect(play(['fist', 400], ['open', 2000])).toEqual(['fire']);
+    expect(play(['fist', GESTURE.chargeMs - STEP], ['open', 2000])).toEqual(['fire']);
   });
 
   it('ignores open palm only during the window after release', () => {
-    expect(play(['fist', 1000], ['open', 100], ['other', 100], ['open', 300])).toEqual(['blackhole']);
-    expect(play(['fist', 1000], ['open', 500], ['other', 200], ['open', 300])).toEqual(['blackhole', 'fire']);
+    expect(play(['fist', 1000], ['open', 100], ['fist', 100], ['open', 300])).toEqual(['blackhole']);
+    expect(play(['fist', 1000], ['open', 500], ['fist', 200], ['open', 300])).toEqual(['blackhole', 'fire']);
   });
 
   it('drops the charge when the hand is lost', () => {
@@ -73,85 +133,56 @@ describe('PowerHand', () => {
 });
 
 describe('MoveHand', () => {
-  const PALM = 0.15;
-
-  function ready(): { move: MoveHand; now: number } {
-    const move = new MoveHand();
-    let now = 0;
-    for (; now <= MOVE.restMs + STEP; now += STEP) move.update(hand(OPEN), now);
-    return { move, now };
-  }
-
-  it('walks past the dead zone and stops near neutral', () => {
-    const { move, now } = ready();
-    const at = (palms: number, from: number) => {
-      let state = move.update(hand(OPEN, 0.5 + palms * PALM), from);
-      for (let t = from; t < from + 500; t += STEP) state = move.update(hand(OPEN, 0.5 + palms * PALM), t);
-      return state.walk;
-    };
-    expect(at(0.3, now)).toBe(0);
-    expect(at(1.2, now + 500)).toBe(1);
-    expect(at(0.1, now + 1000)).toBe(0);
-    expect(at(-1.2, now + 1500)).toBe(-1);
-  });
-
-  it('keeps neutral away from both frame edges', () => {
-    const neutralAt = (x: number) => {
-      const move = new MoveHand();
-      move.update(hand(OPEN, x), 0);
-      move.setNeutral();
-      return move.neutral!.x;
-    };
-    const room = MOVE.edgeRoom * PALM;
-    expect(neutralAt(0.1)).toBeCloseTo(room);
-    expect(neutralAt(1.3)).toBeCloseTo(4 / 3 - room);
-    expect(neutralAt(0.6)).toBeCloseTo(0.6, 1);
-  });
-
-  it('sets neutral where the hand comes to rest, not where it first appears', () => {
-    const move = new MoveHand();
-    let now = 0;
-    // The hand enters from the right for well over a second, then rests on the left.
-    for (; now <= 1500; now += STEP) move.update(hand(OPEN, 1 - (now / 1500) * 0.6), now);
-    expect(move.neutral).toBeNull();
-    for (; now <= 2500; now += STEP) move.update(hand(OPEN, 0.4), now);
-    expect(move.neutral!.x).toBeCloseTo(0.4, 1);
-    expect(move.update(hand(OPEN, 0.4), now).walk).toBe(0);
-  });
-
-  it('keeps neutral through a short loss and sets a new one after a long loss', () => {
-    const { move, now } = ready();
-    const first = move.neutral!.x;
-    move.update(null, now);
-    move.update(hand(OPEN, 0.8), now + 500);
-    expect(move.neutral!.x).toBe(first);
-    move.update(null, now + 520);
-    const back = now + 520 + MOVE.forgetNeutralMs;
-    for (let t = back; t < back + 1000; t += STEP) move.update(hand(OPEN, 0.8), t);
-    expect(move.neutral!.x).toBeCloseTo(0.8, 1);
-  });
-
-  it('blocks with a fist', () => {
-    const { move, now } = ready();
-    move.update(hand(FIST), now);
-    expect(move.update(hand(FIST), now + 100).block).toBe(true);
-  });
-
-  it('jumps once on a quick raise and not on a slow one', () => {
-    const raise = (duration: number) => {
-      const { move, now } = ready();
-      let jumps = 0;
-      for (let t = 0; t <= duration; t += STEP) {
-        if (move.update(hand(OPEN, 0.5, 0.6 - (t / duration) * 1.5 * PALM), now + t).jump) jumps++;
+  /** Plays [fingers, duration] steps and returns the state after each, plus the number of jumps. */
+  function move(...steps: Array<[boolean[] | null, number]>) {
+    const mover = new MoveHand(DEFAULT_LIMITS);
+    let now = 1000;
+    let jumps = 0;
+    const states = steps.map(([up, duration]) => {
+      let state = { walk: 0, block: false, jump: false } as ReturnType<MoveHand['update']>;
+      for (const end = now + duration; now < end; now += STEP) {
+        // The hand wanders on purpose: its position must not matter.
+        state = mover.update(up && hand(up, 0.5 + Math.sin(now / 90) * 0.2, 0.6 + Math.cos(now / 70) * 0.1), now);
+        if (state.jump) jumps++;
       }
-      return jumps;
-    };
-    expect(raise(200)).toBe(1);
-    expect(raise(1500)).toBe(0);
+      return { walk: state.walk, block: state.block };
+    });
+    return { states, jumps };
+  }
+  const still = { walk: 0, block: false };
+
+  it('walks right, walks left, blocks and stands still, wherever the hand is', () => {
+    expect(move([POINT, 300], [TWO, 300], [FIST, 300], [OPEN, 300], [null, 100])).toEqual({
+      states: [{ walk: 1, block: false }, { walk: -1, block: false }, { walk: 0, block: true }, still, still],
+      jumps: 0,
+    });
   });
 
-  it('stands still when the hand is lost', () => {
-    const { move, now } = ready();
-    expect(move.update(null, now)).toEqual({ walk: 0, block: false, jump: false });
+  it('keeps jumping while three fingers are up', () => {
+    expect(move([OPEN, 300], [THREE, 400])).toEqual({ states: [still, still], jumps: 1 });
+    expect(move([OPEN, 300], [THREE, MOVE.jumpRepeatMs * 2 + 200]).jumps).toBe(3);
+    expect(move([THREE, 300], [FIST, 200], [THREE, 300]).jumps).toBe(2);
+  });
+
+  it('keeps the walking direction while jumping', () => {
+    expect(move([POINT, 300], [THREE, 400]).states[1].walk).toBe(1);
+    expect(move([TWO, 300], [THREE, 400]).states[1].walk).toBe(-1);
+    expect(move([POINT, 300], [THREE, 2000]).states[1].walk).toBe(1);
+    expect(move([POINT, 300], [THREE, 400], [OPEN, 200]).states[2].walk).toBe(0);
+    expect(move([POINT, 300], [FIST, 500], [THREE, 400]).states[2].walk).toBe(0);
+  });
+
+  it('does not jump again when the hand is lost and comes back', () => {
+    expect(move([THREE, 300], [null, 60], [THREE, 300]).jumps).toBe(1);
+  });
+
+  it('goes on with the last move while the hand is unclear', () => {
+    const unclear = [false, true, false, false];
+    expect(move([TWO, 300], [unclear, 500]).states[1]).toEqual({ walk: -1, block: false });
+    expect(move([FIST, 300], [unclear, 500]).states[1]).toEqual({ walk: 0, block: true });
+  });
+
+  it('keeps walking through one misread frame', () => {
+    expect(move([POINT, 300], [FIST, STEP], [POINT, STEP]).states).toEqual(Array(3).fill({ walk: 1, block: false }));
   });
 });
